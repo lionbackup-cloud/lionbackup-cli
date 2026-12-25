@@ -1,0 +1,13 @@
+lionbackup CLI
+Copyright 2026 72IT GmbH
+
+This product is derived from the STACKIT CLI
+(https://github.com/stackitcloud/stackit-cli), licensed under the Apache
+License, Version 2.0, which carries the following notice:
+
+STACKIT CLI
+Copyright 2024 Schwarz IT GmBH & Co. KG
+
+Changes: the command framework (internal/pkg) and the auth, config and curl
+commands were adapted to the lionbackup API; all other commands and the API
+client (sdk/) were written for lionbackup.

@@ -1,0 +1,106 @@
+# Builds the release toolchain (docker/toolchain.Dockerfile, target `toolchain`)
+# and publishes it as lionbackup-packages/lionbackup-cli-toolchain:<tag>
+# (scripts/toolchain-tag.sh), once per tag. ci.yml and release.yml compute the
+# same tag from their own commit and run in that image. Rootless BuildKit on its
+# own runner.
+#
+# The package bot's token (secrets PACKAGE_USER / PACKAGE_TOKEN; the job token
+# cannot write packages) is only present in the push step. The build's RUN
+# steps share this container's processes (--oci-worker-no-process-sandbox), so
+# they run first, without it; the push re-runs the build from its cache.
+name: toolchain
+
+on:
+  push:
+    branches: [main]
+    paths: ['docker/toolchain.Dockerfile']
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: sh
+
+jobs:
+  image:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    runs-on: buildkit-linux-amd64
+    timeout-minutes: 110
+    env:
+      BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+      OWNER: lionbackup-packages
+      PACKAGE: lionbackup-cli-toolchain
+    # The image is busybox only: no git, no python. Everything works in $HOME,
+    # since the job runs as the image's unprivileged user.
+    steps:
+      - name: Source and tag
+        run: |
+          set -eu
+          server="${GITHUB_SERVER_URL%/}"
+          cd "${HOME}"
+          mkdir -p src
+          wget -q -O - "${server}/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz" \
+            | tar -xzf - -C src --strip-components=1
+          sh src/scripts/toolchain-tag.sh src/docker/toolchain.Dockerfile > tag
+          # Fail closed: only a 404 means unpublished (public package, no auth).
+          status="$(wget -S -q -O /dev/null \
+            "${server}/api/v1/packages/${OWNER}/container/${PACKAGE}/$(cat tag)" 2>&1 \
+            | awk '/^ *HTTP\//{code=$2} END{print code}')"
+          case "${status}" in
+            200) echo "$(cat tag) is published — left untouched." ;;
+            404) touch build ;;
+            *) echo "FATAL: cannot tell whether $(cat tag) exists (HTTP ${status:-none})"; exit 1 ;;
+          esac
+
+      # No --output: the result stays in BuildKit's cache in $HOME.
+      - name: Build (no credentials)
+        run: |
+          set -eu
+          cd "${HOME}"
+          [ -f build ] || exit 0
+          buildctl-daemonless.sh build \
+            --frontend dockerfile.v0 \
+            --local context=src/docker --local dockerfile=src/docker \
+            --opt filename=toolchain.Dockerfile --opt target=toolchain \
+            --opt build-arg:PACKAGES_REFRESH="${GITHUB_RUN_ID}"
+
+      - name: Push
+        env:
+          PACKAGE_USER: ${{ secrets.PACKAGE_USER }}
+          PACKAGE_TOKEN: ${{ secrets.PACKAGE_TOKEN }}
+        run: |
+          set -eu
+          cd "${HOME}"
+          [ -f build ] || exit 0
+          [ -n "${PACKAGE_TOKEN}" ] || { echo "FATAL: secret PACKAGE_TOKEN is not set"; exit 1; }
+          [ "${PACKAGE_USER}" = "${OWNER}" ] || { echo "FATAL: PACKAGE_USER is not ${OWNER}"; exit 1; }
+          # Nothing the build started may still run next to the token. Zombies
+          # are exempt: each https wget leaves an ssl_client that PID 1 (tail)
+          # never reaps, and an exited process cannot read the token.
+          left="$(ps -o pid,stat,comm | awk 'NR > 1 && $2 !~ /^Z/ && $3 !~ /^(tail|sh|ps|awk)$/')"
+          [ -z "${left}" ] || { echo "FATAL: processes left from the build:"; echo "${left}"; exit 1; }
+          host="${GITHUB_SERVER_URL%/}"; host="${host#https://}"
+          mkdir -p .docker
+          auth="$(printf '%s:%s' "${PACKAGE_USER}" "${PACKAGE_TOKEN}" | base64 | tr -d '\n')"
+          printf '{"auths":{"%s":{"auth":"%s"}}}' "${host}" "${auth}" > .docker/config.json
+          # From the cache of the previous step: no RUN step executes here.
+          buildctl-daemonless.sh build \
+            --frontend dockerfile.v0 \
+            --local context=src/docker --local dockerfile=src/docker \
+            --opt filename=toolchain.Dockerfile --opt target=toolchain \
+            --opt build-arg:PACKAGES_REFRESH="${GITHUB_RUN_ID}" \
+            --output "type=image,name=${host}/${OWNER}/${PACKAGE}:$(cat tag),push=true"
+          rm -f .docker/config.json
+
+      - name: Published image
+        run: |
+          set -eu
+          cd "${HOME}"
+          server="${GITHUB_SERVER_URL%/}"
+          repo="${OWNER}/${PACKAGE}"
+          token="$(wget -q -O - "${server}/v2/token?scope=repository:${repo}:pull" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+          digest="$(wget -S -q -O /dev/null \
+            --header "Authorization: Bearer ${token}" \
+            --header "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "${server}/v2/${repo}/manifests/$(cat tag)" 2>&1 \
+            | sed -n 's/^ *[Dd]ocker-[Cc]ontent-[Dd]igest: *\(sha256:[0-9a-f]*\).*/\1/p')"
+          [ -n "${digest}" ] || { echo "FATAL: no digest for $(cat tag)"; exit 1; }
+          echo "published → ${server#https://}/${repo}:$(cat tag)@${digest}"

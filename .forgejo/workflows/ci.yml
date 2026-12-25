@@ -1,0 +1,88 @@
+# Checks every push to main; publishes nothing (releases: release.yml).
+#
+# NO `pull_request` trigger, on purpose: every job runs next to a privileged
+# dind daemon, and Forgejo has no approval gate for first-time contributors.
+#
+# Self-contained, since the toolchain image has no node for JS actions: a
+# manual clone, then go. The image is the one this commit's
+# docker/toolchain.Dockerfile describes (job `toolchain`). Keeping a file here
+# also stops Forgejo falling back to .github/workflows/.
+name: ci
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  # The toolchain image for this commit, by digest. Waits while toolchain.yml
+  # builds it from the same push (its own limit is 110 min).
+  toolchain:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    runs-on: container-linux-amd64
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: sh
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Image for this commit
+        id: image
+        run: |
+          set -eu
+          mkdir -p src
+          wget -q -O - "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz" \
+            | tar -xzf - -C src --strip-components=1
+          image="$(sh src/scripts/toolchain-image.sh "$(sh src/scripts/toolchain-tag.sh src/docker/toolchain.Dockerfile)" 120)"
+          echo "toolchain: ${image}"
+          out="${FORGEJO_OUTPUT:-${GITHUB_OUTPUT:-}}"
+          [ -n "${out}" ] || { echo "FATAL: the runner set no output file"; exit 1; }
+          echo "image=${image}" >> "${out}"
+
+  check:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    needs: toolchain
+    runs-on: container-linux-amd64
+    container:
+      # Always <tag>@<digest> (scripts/toolchain-image.sh).
+      image: ${{ needs.toolchain.outputs.image }}  # zizmor: ignore[unpinned-images]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        run: |
+          set -eu
+          git config --global --add safe.directory '*'
+          git init -q .
+          # GITHUB_SERVER_URL may end in a slash; host//org/repo.git 404s.
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          # The pushed commit, not wherever main has moved by the time this
+          # queued job starts.
+          git fetch -q --depth 50 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      - name: gofmt
+        run: |
+          set -eu
+          out="$(gofmt -l .)"
+          if [ -n "${out}" ]; then
+            echo "Not gofmt-clean:"; echo "${out}"; exit 1
+          fi
+
+      # Windows and macOS too: the credential store and the terminal code
+      # differ per platform and compile nowhere else before a release.
+      - name: Vet
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      # The tests write a config under the user's config folder: an empty
+      # home of their own, the build cache where it was.
+      - name: Test
+        run: |
+          set -eu
+          GOCACHE="$(go env GOCACHE)" HOME="$(mktemp -d)" go test ./...
+
+      - name: govulncheck
+        run: govulncheck ./...

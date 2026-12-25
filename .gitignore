@@ -1,0 +1,10 @@
+# Build output (scripts/build-release.sh, `go build`, `make build`, `make
+# coverage`): never part of the source, and a rebuild into dist/ inside the
+# clone must leave the tree clean. Anchored, so no source path of the same
+# name is caught.
+/dist/
+/bin/
+/lionbackup-cli
+/lionbackup-cli.exe
+/coverage.out
+/coverage.html

@@ -1,0 +1,9 @@
+{
+  "allowed_url_domain": "lionbackup.cloud",
+  "api_custom_endpoint": "",
+  "async": false,
+  "output_format": "",
+  "project_id": "",
+  "token_custom_endpoint": "",
+  "verbosity": "info"
+}

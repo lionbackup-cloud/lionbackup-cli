@@ -1,0 +1,435 @@
+# Release of lionbackup-cli. A `v*` tag starts it; only the maintainers'
+# source sync sets those tags (they are protected), never a workflow.
+#
+#   build    the checks, then two builds from scratch that must match byte for
+#            byte (binaries and Linux packages); the packages go into the
+#            staging channel of the package repositories
+#            (scripts/publish-packages.py stage).
+#   install  the acceptance test: one container per supported distribution
+#            release installs the package from staging with its own package
+#            manager, checks and removes it (packaging/install-test.sh).
+#   publish  only after every install passed: a third build that must match the
+#            tested bytes, the Windows .exe signed (scripts/sign-release.sh),
+#            the packages into the stable channel, then the release
+#            (scripts/publish-release.py: draft, upload, publish, then the public
+#            files must match this build or it is a draft again).
+#   unstage  empties staging again, whatever happened before.
+#
+# workflow_dispatch is a dry run: build, signing, install test and unstage,
+# plus a check that the job token could write the release; nothing goes to
+# stable or out as a release. The maintainers start it as the automation account, not with the
+# Run button, which names whoever clicks it.
+# Built in the toolchain image this commit's docker/toolchain.Dockerfile
+# describes (job `toolchain`), so the release names exactly what built it.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# No permissions block: Forgejo ignores it, and the job token can always write
+# this repo, which creating the release needs (the sync sets the tag).
+
+env:
+  # Owner of the Linux package repositories: a bot user of its own, whose
+  # write:package token (secrets REPO_USER / REPO_TOKEN) can write nothing else.
+  REPO_OWNER: lionbackup-linux
+
+jobs:
+  # The toolchain image for this commit, by digest. The publish tags a release
+  # only once that image is published, so this does not wait long.
+  toolchain:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    runs-on: container-linux-amd64
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: sh
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Image for this commit
+        id: image
+        run: |
+          set -eu
+          # Three tries: the archive answered 503 seconds after a sync push
+          # (11.11.2026), and a DNS hiccup failed a release (26.11.2026).
+          for try in 1 2 3; do
+            wget -q -O src.tar.gz "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz" && break
+            [ "${try}" -lt 3 ] || { echo "FATAL: cannot fetch the source archive"; exit 1; }
+            echo "retrying the source archive in 20 s"; sleep 20
+          done
+          mkdir -p src
+          tar -xzf src.tar.gz -C src --strip-components=1
+          image="$(sh src/scripts/toolchain-image.sh "$(sh src/scripts/toolchain-tag.sh src/docker/toolchain.Dockerfile)" 10)"
+          echo "toolchain: ${image}"
+          out="${FORGEJO_OUTPUT:-${GITHUB_OUTPUT:-}}"
+          [ -n "${out}" ] || { echo "FATAL: the runner set no output file"; exit 1; }
+          echo "image=${image}" >> "${out}"
+
+  build:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    needs: toolchain
+    runs-on: container-linux-amd64
+    container:
+      # Always <tag>@<digest> (scripts/toolchain-image.sh).
+      image: ${{ needs.toolchain.outputs.image }}  # zizmor: ignore[unpinned-images]
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.result.outputs.version }}
+      sums: ${{ steps.result.outputs.sums }}
+    steps:
+      # Into /build/src, where build-release.sh expects the tree.
+      - name: Checkout
+        run: |
+          set -eu
+          git config --global --add safe.directory '*'
+          mkdir -p /build/src
+          cd /build/src
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          # The commit the toolchain job resolved, not wherever a dispatched
+          # ref (main) has moved meanwhile.
+          git fetch -q --depth 50 origin "+${GITHUB_REF}:refs/remotes/origin/release"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      # The tag must name this version, and the release notes come from its
+      # CHANGELOG section.
+      - name: Tag, version and changelog agree
+        if: github.event_name == 'push'
+        working-directory: /build/src
+        run: |
+          set -eu
+          version="$(cat VERSION)"
+          [ "${GITHUB_REF_NAME}" = "v${version}" ] \
+            || { echo "FATAL: tag ${GITHUB_REF_NAME} does not match VERSION ${version}"; exit 1; }
+          grep -q "^## \[${version}\]" CHANGELOG.md \
+            || { echo "FATAL: no '## [${version}]' section in CHANGELOG.md"; exit 1; }
+
+      - name: gofmt, vet, tests, govulncheck
+        working-directory: /build/src
+        run: |
+          set -eu
+          out="$(gofmt -l .)"
+          [ -z "${out}" ] || { echo "Not gofmt-clean:"; echo "${out}"; exit 1; }
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
+          # The tests write a config under the user's config folder.
+          GOCACHE="$(go env GOCACHE)" HOME="$(mktemp -d)" go test ./...
+          govulncheck ./...
+
+      - name: Build
+        run: |
+          set -eu
+          mkdir -p /build/out
+          sh /build/src/scripts/build-release.sh
+
+      - name: Build again from scratch and compare
+        run: |
+          set -eu
+          mv /build/out /build/out-first
+          go clean -cache
+          mkdir -p /build/out
+          sh /build/src/scripts/build-release.sh
+          diff /build/out-first/SHA256SUMS /build/out/SHA256SUMS
+          diff /build/out-first/SHA256SUMS-packages /build/out/SHA256SUMS-packages
+          cat /build/out/SHA256SUMS /build/out/SHA256SUMS-packages
+
+      # Before the signing changes the .exe and before the staging: the
+      # version tells `unstage` what to clean up, also after a staging that
+      # broke off half-way, and the publish job builds again and must arrive at
+      # exactly these (unsigned) bytes.
+      - name: Result
+        id: result
+        run: |
+          set -eu
+          out="${FORGEJO_OUTPUT:-${GITHUB_OUTPUT:-}}"
+          [ -n "${out}" ] || { echo "FATAL: the runner set no output file"; exit 1; }
+          echo "version=$(cat /build/out/VERSION)" >> "${out}"
+          echo "sums=$(cat /build/out/SHA256SUMS /build/out/SHA256SUMS-packages | sha256sum | cut -c1-64)" >> "${out}"
+
+      # The next steps hold secrets (signing, the package token), in the
+      # container where the checks and builds ran code from every dependency.
+      # Nothing they started may still run then; checked here, before a secret
+      # is in any process's environment. Zombies are exempt: they cannot read
+      # anything.
+      - name: No processes left from the build
+        run: |
+          set -eu
+          mine=" 1 "
+          pid=$$
+          while [ "${pid}" -gt 1 ]; do
+            mine="${mine}${pid} "
+            pid="$(awk '/^PPid:/ { print $2 }' "/proc/${pid}/status")"
+          done
+          left=""
+          for dir in /proc/[0-9]*; do
+            pid="${dir#/proc/}"
+            case "${mine}" in *" ${pid} "*) continue ;; esac
+            state="$(awk '/^State:/ { print $2 }' "${dir}/status" 2>/dev/null)" || continue
+            [ -n "${state}" ] && [ "${state}" != Z ] || continue
+            left="${left} ${pid}:$(cat "${dir}/comm" 2>/dev/null || true)"
+          done
+          [ -z "${left}" ] || { echo "FATAL: processes left from the build:${left}"; exit 1; }
+
+      # Authenticode, after the comparison: a signature carries a timestamp,
+      # so signed bytes differ on every run (scripts/sign-release.sh). Each
+      # server decides with its Actions variable WINDOWS_SIGNING; off leaves
+      # the .exe unsigned. A release signs in the publish job, the build it
+      # publishes; a dry run signs here, which tests the setup.
+      - name: Sign the Windows binary (dry run)
+        if: github.event_name != 'push'
+        env:
+          WINDOWS_SIGNING: ${{ vars.WINDOWS_SIGNING }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          SIGNING_NAME: lionbackup-cli
+          SIGNING_URL: https://lionbackup.cloud
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: sh /build/src/scripts/sign-release.sh /build/out-first
+
+      - name: Check the job token (dry run)
+        if: github.event_name != 'push'
+        env:
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 /build/src/scripts/publish-release.py --dry-run
+
+      # Into the staging channel, for the install test. The token is only in
+      # this step's environment.
+      - name: Stage the Linux packages
+        env:
+          REPO_USER: ${{ secrets.REPO_USER }}
+          REPO_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: python3 /build/src/scripts/publish-packages.py stage --dist /build/out
+
+  # Acceptance: every supported release of every distribution, as it is today.
+  # The images go by tag on purpose, not by digest: the test is about the
+  # current state of each release, and the runner pulls on every job
+  # (force_pull, roles/forgejo_runner). They come from the vendors' registries
+  # and from AWS's mirror of the Docker official images, not from Docker Hub,
+  # whose anonymous limit the matrix alone would exceed.
+  #
+  # The list is lionbackup-client's (its docs/releasing.md has the dates):
+  # both packages live in the same repositories, so they are tested on the
+  # same releases. Change it in both release.yml files.
+  install:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    needs: build
+    name: install ${{ matrix.name }}
+    runs-on: container-linux-amd64
+    container:
+      image: ${{ matrix.image }}  # zizmor: ignore[unpinned-images] the current state is the point
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: sh
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debian-12, image: 'public.ecr.aws/docker/library/debian:12' }
+          - { name: debian-13, image: 'public.ecr.aws/docker/library/debian:13' }
+          - { name: ubuntu-22.04, image: 'public.ecr.aws/docker/library/ubuntu:22.04' }
+          - { name: ubuntu-24.04, image: 'public.ecr.aws/docker/library/ubuntu:24.04' }
+          - { name: ubuntu-26.04, image: 'public.ecr.aws/docker/library/ubuntu:26.04' }
+          - { name: ubuntu-26.10, image: 'public.ecr.aws/docker/library/ubuntu:26.10' }
+          - { name: fedora-43, image: 'quay.io/fedora/fedora:43' }
+          - { name: fedora-44, image: 'quay.io/fedora/fedora:44' }
+          - { name: fedora-45, image: 'quay.io/fedora/fedora:45' }
+          # Red Hat Enterprise Linux through its freely usable base images.
+          - { name: rhel-8, image: 'registry.access.redhat.com/ubi8/ubi:latest' }
+          - { name: rhel-9, image: 'registry.access.redhat.com/ubi9/ubi:latest' }
+          - { name: rhel-10, image: 'registry.access.redhat.com/ubi10/ubi:latest' }
+          - { name: centos-stream-9, image: 'quay.io/centos/centos:stream9' }
+          - { name: centos-stream-10, image: 'quay.io/centos/centos:stream10' }
+          - { name: rocky-8, image: 'quay.io/rockylinux/rockylinux:8' }
+          - { name: rocky-9, image: 'quay.io/rockylinux/rockylinux:9' }
+          - { name: rocky-10, image: 'quay.io/rockylinux/rockylinux:10' }
+          - { name: almalinux-8, image: 'quay.io/almalinuxorg/almalinux:8' }
+          - { name: almalinux-9, image: 'quay.io/almalinuxorg/almalinux:9' }
+          - { name: almalinux-10, image: 'quay.io/almalinuxorg/almalinux:10' }
+          - { name: oraclelinux-8, image: 'container-registry.oracle.com/os/oraclelinux:8' }
+          - { name: oraclelinux-9, image: 'container-registry.oracle.com/os/oraclelinux:9' }
+          - { name: oraclelinux-10, image: 'container-registry.oracle.com/os/oraclelinux:10' }
+          - { name: amazonlinux-2023, image: 'public.ecr.aws/amazonlinux/amazonlinux:2023' }
+          - { name: opensuse-leap-16.0, image: 'registry.opensuse.org/opensuse/leap:16.0' }
+          - { name: opensuse-tumbleweed, image: 'registry.opensuse.org/opensuse/tumbleweed:latest' }
+          # SUSE Linux Enterprise Server through its freely usable base images.
+          - { name: sles-15.7, image: 'registry.suse.com/bci/bci-base:15.7' }
+          - { name: sles-16.0, image: 'registry.suse.com/bci/bci-base:16.0' }
+          - { name: sles-16.1, image: 'registry.suse.com/bci/bci-base:16.1' }
+          - { name: alpine-3.22, image: 'public.ecr.aws/docker/library/alpine:3.22' }
+          - { name: alpine-3.23, image: 'public.ecr.aws/docker/library/alpine:3.23' }
+          - { name: alpine-3.24, image: 'public.ecr.aws/docker/library/alpine:3.24' }
+          - { name: archlinux, image: 'public.ecr.aws/docker/library/archlinux:latest' }
+    steps:
+      # The test needs curl, as the README's instructions do. Debian, Ubuntu
+      # and Alpine images come without it (Debian's without CA certificates).
+      # Network steps get three tries here and in install-test.sh: one DNS
+      # hiccup in the runner's network failed the v0.3.2 release in prod.
+      - name: curl
+        run: |
+          set -eu
+          command -v curl >/dev/null && exit 0
+          install_curl() {
+            if command -v apt-get >/dev/null; then
+              apt-get update -q \
+                && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl
+            elif command -v apk >/dev/null; then
+              apk add --no-cache curl
+            elif command -v zypper >/dev/null; then
+              zypper --non-interactive install curl
+            elif command -v dnf >/dev/null; then
+              dnf -y install curl
+            elif command -v pacman >/dev/null; then
+              pacman -Sy --noconfirm curl
+            else
+              echo "FATAL: no curl and no known package manager"; exit 1
+            fi
+          }
+          for try in 1 2 3; do
+            install_curl && exit 0
+            echo "retrying in 10 s"; sleep 10
+          done
+          echo "FATAL: cannot install curl"; exit 1
+
+      # Through pkg.<env>, the way customers come: the edge, its WAF and the
+      # path mapping are part of what is tested. Going to Forgejo directly
+      # passed while the WAF blocked every key for customers (v0.3.1).
+      - name: Install from staging, check, remove
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          server="${GITHUB_SERVER_URL%/}"
+          case "${server}" in
+            https://git.*) base="https://pkg.${server#https://git.}" ;;
+            *) base="${server}/api/packages/${REPO_OWNER}" ;;
+          esac
+          echo "repository: ${base}"
+          for try in 1 2 3; do
+            curl -fsSL -o /tmp/install-test.sh \
+              "${server}/${GITHUB_REPOSITORY}/raw/commit/${GITHUB_SHA}/packaging/install-test.sh" && break
+            [ "${try}" -lt 3 ] || { echo "FATAL: cannot fetch install-test.sh"; exit 1; }
+            echo "retrying in 10 s"; sleep 10
+          done
+          sh /tmp/install-test.sh "${base}" staging "${VERSION}"
+
+  publish:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    needs: [toolchain, build, install]
+    if: github.event_name == 'push'
+    runs-on: container-linux-amd64
+    container:
+      image: ${{ needs.toolchain.outputs.image }}  # zizmor: ignore[unpinned-images]
+    timeout-minutes: 40
+    env:
+      # Named in the release notes (scripts/publish-release.py).
+      LIONBACKUP_CLI_TOOLCHAIN: ${{ needs.toolchain.outputs.image }}
+    steps:
+      - name: Checkout
+        run: |
+          set -eu
+          git config --global --add safe.directory '*'
+          mkdir -p /build/src
+          cd /build/src
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 50 origin "+${GITHUB_REF}:refs/remotes/origin/release"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      # No artifacts between jobs (the images have no node for JS actions): the
+      # build is reproducible, so this one must give the bytes the install test
+      # passed.
+      - name: Build and compare with the tested build
+        env:
+          TESTED: ${{ needs.build.outputs.sums }}
+        run: |
+          set -eu
+          mkdir -p /build/out
+          sh /build/src/scripts/build-release.sh
+          got="$(cat /build/out/SHA256SUMS /build/out/SHA256SUMS-packages | sha256sum | cut -c1-64)"
+          if [ "${got}" != "${TESTED}" ]; then
+            echo "FATAL: this build differs from the tested one"
+            cat /build/out/SHA256SUMS /build/out/SHA256SUMS-packages
+            exit 1
+          fi
+          # The unsigned build, for sign-release.sh's check that the signed
+          # .exe is exactly this build plus the signature.
+          cp -a /build/out /build/out-unsigned
+
+      # As in the build job: nothing the build started may see the secrets.
+      - name: No processes left from the build
+        run: |
+          set -eu
+          mine=" 1 "
+          pid=$$
+          while [ "${pid}" -gt 1 ]; do
+            mine="${mine}${pid} "
+            pid="$(awk '/^PPid:/ { print $2 }' "/proc/${pid}/status")"
+          done
+          left=""
+          for dir in /proc/[0-9]*; do
+            pid="${dir#/proc/}"
+            case "${mine}" in *" ${pid} "*) continue ;; esac
+            state="$(awk '/^State:/ { print $2 }' "${dir}/status" 2>/dev/null)" || continue
+            [ -n "${state}" ] && [ "${state}" != Z ] || continue
+            left="${left} ${pid}:$(cat "${dir}/comm" 2>/dev/null || true)"
+          done
+          [ -z "${left}" ] || { echo "FATAL: processes left from the build:${left}"; exit 1; }
+
+      # Authenticode on the build this job publishes (WINDOWS_SIGNING decides,
+      # see the build job). It also writes SHA256SUMS.unsigned, which
+      # publish-release.py requires; the Linux packages are not touched.
+      - name: Sign the Windows binary
+        env:
+          WINDOWS_SIGNING: ${{ vars.WINDOWS_SIGNING }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+          SIGNING_NAME: lionbackup-cli
+          SIGNING_URL: https://lionbackup.cloud
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: sh /build/src/scripts/sign-release.sh /build/out-unsigned
+
+      # The release comes last, once the packages are out: whoever sees it can
+      # install it.
+      - name: Packages to stable
+        env:
+          REPO_USER: ${{ secrets.REPO_USER }}
+          REPO_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: python3 /build/src/scripts/publish-packages.py release --dist /build/out
+
+      - name: Publish
+        env:
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 /build/src/scripts/publish-release.py --dist /build/out --changelog /build/src/CHANGELOG.md
+
+  unstage:  # zizmor: ignore[excessive-permissions] Forgejo has no permissions field
+    needs: [toolchain, build, install, publish]
+    if: always() && needs.build.outputs.version != ''
+    runs-on: container-linux-amd64
+    container:
+      image: ${{ needs.toolchain.outputs.image }}  # zizmor: ignore[unpinned-images]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        run: |
+          set -eu
+          git config --global --add safe.directory '*'
+          mkdir -p /build/src
+          cd /build/src
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 50 origin "+${GITHUB_REF}:refs/remotes/origin/release"
+          git checkout -q --detach "${GITHUB_SHA}"
+
+      - name: Empty staging
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO_USER: ${{ secrets.REPO_USER }}
+          REPO_TOKEN: ${{ secrets.REPO_TOKEN }}
+        run: python3 /build/src/scripts/publish-packages.py unstage --version "${VERSION}"

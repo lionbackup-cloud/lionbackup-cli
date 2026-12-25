@@ -1,0 +1,108 @@
+package export
+
+import (
+	"fmt"
+	"testing"
+
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testutils"
+)
+
+const (
+	testProfileArg = "default"
+	testExportPath = "/tmp/lionbackup-cli-profiles/" + testProfileArg + ".json"
+)
+
+func fixtureArgValues(mods ...func(args []string)) []string {
+	args := []string{
+		testProfileArg,
+	}
+	for _, mod := range mods {
+		mod(args)
+	}
+
+	return args
+}
+
+func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
+	flagValues := map[string]string{
+		filePathFlag: testExportPath,
+	}
+	for _, mod := range mods {
+		mod(flagValues)
+	}
+
+	return flagValues
+}
+
+func fixtureInputModel(mods ...func(inputModel *inputModel)) *inputModel {
+	model := &inputModel{
+		GlobalFlagModel: &globalflags.GlobalFlagModel{
+			Verbosity: globalflags.VerbosityDefault,
+		},
+		ProfileName: testProfileArg,
+		FilePath:    testExportPath,
+	}
+	for _, mod := range mods {
+		mod(model)
+	}
+
+	return model
+}
+
+func TestParseInput(t *testing.T) {
+	tests := []struct {
+		description   string
+		argsValues    []string
+		flagValues    map[string]string
+		isValid       bool
+		expectedModel *inputModel
+	}{
+		{
+			description:   "base",
+			argsValues:    fixtureArgValues(),
+			flagValues:    fixtureFlagValues(),
+			isValid:       true,
+			expectedModel: fixtureInputModel(),
+		},
+		{
+			description: "no values",
+			argsValues:  []string{},
+			flagValues:  map[string]string{},
+			isValid:     false,
+		},
+		{
+			description: "no args",
+			argsValues:  []string{},
+			flagValues:  fixtureFlagValues(),
+			isValid:     false,
+		},
+		{
+			description: "no flags",
+			argsValues:  fixtureArgValues(),
+			flagValues:  map[string]string{},
+			isValid:     true,
+			expectedModel: fixtureInputModel(func(inputModel *inputModel) {
+				inputModel.FilePath = fmt.Sprintf("%s.json", testProfileArg)
+			}),
+		},
+		{
+			description: "custom file-path without file extension",
+			argsValues:  fixtureArgValues(),
+			flagValues: fixtureFlagValues(
+				func(flagValues map[string]string) {
+					flagValues[filePathFlag] = "./my-exported-config"
+				}),
+			isValid: true,
+			expectedModel: fixtureInputModel(func(inputModel *inputModel) {
+				inputModel.FilePath = "./my-exported-config"
+			}),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			testutils.TestParseInput(t, NewCmd, parseInput, tt.expectedModel, tt.argsValues, tt.flagValues, tt.isValid)
+		})
+	}
+}
