@@ -6,16 +6,16 @@ require (
 	github.com/fatih/color v1.19.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/google/go-cmp v0.7.0
-	github.com/google/uuid v1.6.0
 	github.com/inhies/go-bytesize v0.0.0-20220417184213-4913239db9cf
-	github.com/jedib0t/go-pretty/v6 v6.9.5
+	github.com/jedib0t/go-pretty/v6 v6.9.6
 	github.com/lmittmann/tint v1.2.1
 	github.com/mattn/go-colorable v0.1.16
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
-	github.com/zalando/go-keyring v0.2.8
-	golang.org/x/term v0.48.0
+	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
 )
 
@@ -37,5 +37,4 @@ require (
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 )

@@ -3,9 +3,9 @@ package create
 import (
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -15,7 +15,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testProjectId = uuid.NewString()
+var testProjectId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -221,7 +221,7 @@ func TestBuildPayload(t *testing.T) {
 }
 
 func TestOutputResult(t *testing.T) {
-	resp := &sdk.CreatedToken{ID: uuid.NewString(), Type: "write", Secret: "s3cr3t", ZoneReady: utils.Ptr(false)}
+	resp := &sdk.CreatedToken{ID: uuid.New().String(), Type: "write", Secret: "s3cr3t", ZoneReady: utils.Ptr(false)}
 
 	tests := []struct {
 		description string

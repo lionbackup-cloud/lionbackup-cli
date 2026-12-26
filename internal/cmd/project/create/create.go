@@ -3,6 +3,7 @@ package create
 import (
 	"context"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -116,7 +117,7 @@ func parseInput(p *print.Printer, cmd *cobra.Command, _ []string) (*inputModel, 
 	globalFlags := globalflags.Parse(p, cmd)
 
 	name := flags.FlagToStringValue(p, cmd, nameFlag)
-	if name == "" || len(name) > 100 {
+	if name == "" || utf8.RuneCountInString(name) > 100 {
 		return nil, &errors.FlagValidationError{
 			Flag:    nameFlag,
 			Details: "must have 1 to 100 characters",

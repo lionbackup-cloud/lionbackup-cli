@@ -228,7 +228,12 @@ func writeResult(p *print.Printer, model *inputModel, pkg *sdk.Download) error {
 
 	path := partnerutils.OutputPath(model.Output, pkg.Filename, fallbackFilename(model.OperatingSystem))
 
-	err := partnerutils.WriteDownload(path, pkg.Body, model.Force)
+	mode := partnerutils.PublicFileMode
+	if model.WithInstallCode {
+		mode = partnerutils.SecretFileMode
+	}
+
+	err := partnerutils.WriteDownload(path, pkg.Body, model.Force, mode)
 	if err != nil {
 		return err
 	}

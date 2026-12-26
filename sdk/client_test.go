@@ -22,7 +22,7 @@ type fakeAPI struct {
 	expiresIn      int
 	tokenStatus    int
 	lastTokenForm  map[string]string
-	lastAuthHeader string
+	lastAuthHeader atomic.Pointer[string]
 	api            http.HandlerFunc
 }
 
@@ -62,7 +62,9 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		})
 	})
 	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
-		f.lastAuthHeader = r.Header.Get("Authorization")
+		auth := r.Header.Get("Authorization")
+		f.lastAuthHeader.Store(&auth)
+
 		if f.api == nil {
 			w.WriteHeader(http.StatusNotImplemented)
 			return
@@ -124,8 +126,8 @@ func TestTokenExchangeSendsClientCredentialsForm(t *testing.T) {
 		t.Errorf("unexpected form fields: %v", f.lastTokenForm)
 	}
 
-	if !strings.HasPrefix(f.lastAuthHeader, "Bearer jwt-") {
-		t.Errorf("Authorization = %q, want Bearer jwt-…", f.lastAuthHeader)
+	if got := *f.lastAuthHeader.Load(); !strings.HasPrefix(got, "Bearer jwt-") {
+		t.Errorf("Authorization = %q, want Bearer jwt-…", got)
 	}
 }
 
@@ -413,6 +415,7 @@ func projectListOfSize(n int) (body string, count int) {
 		}
 
 		b.WriteString(item)
+
 		count++
 	}
 
@@ -564,7 +567,7 @@ func TestRequestShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := c.CloseProject(ctx, "p1"); err != nil {
+	if _, err := c.CloseProject(ctx, "p1"); err != nil {
 		t.Fatal(err)
 	}
 

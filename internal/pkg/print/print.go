@@ -41,7 +41,8 @@ const (
 )
 
 var (
-	errAborted = errors.New("operation aborted")
+	errAborted             = errors.New("operation aborted")
+	errNoConfirmationInput = errors.New("this command asks for confirmation, but there is no input to read the answer from. To run it without the question, pass --assume-yes (-y)")
 
 	WhiteBold  = color.New(color.FgHiWhite, color.Bold).SprintFunc()
 	RedBold    = color.New(color.FgHiRed, color.Bold).SprintFunc()
@@ -78,11 +79,14 @@ func NewPrinter(stdIn io.Reader, stdOut, stdErr io.Writer) *Printer {
 	}
 }
 
+func isOutputDisabled() bool {
+	return strings.EqualFold(viper.GetString(outputFormatKey), NoneOutputFormat)
+}
+
 // Print an output using Printf to the defined output (falling back to Stderr if not set).
 // If output format is set to none, it does nothing
 func (p *Printer) Outputf(msg string, args ...any) {
-	outputFormat := viper.GetString(outputFormatKey)
-	if outputFormat == NoneOutputFormat {
+	if isOutputDisabled() {
 		return
 	}
 
@@ -92,8 +96,7 @@ func (p *Printer) Outputf(msg string, args ...any) {
 // Print an output using Println to the defined output (falling back to Stderr if not set).
 // If output format is set to none, it does nothing
 func (p *Printer) Outputln(msg string) {
-	outputFormat := viper.GetString(outputFormatKey)
-	if outputFormat == NoneOutputFormat {
+	if isOutputDisabled() {
 		return
 	}
 
@@ -173,9 +176,16 @@ func (p *Printer) PromptForConfirmation(prompt string) error {
 	for i := 0; i < 3; i++ {
 		mustPrint(fmt.Fprint(p.StdErr, question))
 
+		// An answer without a line break ends with an error too.
 		answer, err := reader.ReadString('\n')
-		if err != nil {
-			continue
+		if err != nil && answer == "" {
+			p.Noticeln("")
+
+			if errors.Is(err, io.EOF) {
+				return errNoConfirmationInput
+			}
+
+			return fmt.Errorf("read the answer: %w", err)
 		}
 
 		answer = strings.ToLower(strings.TrimSpace(answer))
@@ -261,8 +271,7 @@ func (p *Printer) PromptForPassword(prompt string) (string, error) {
 // Shows the content in the command's stdout using the "less" command
 // If output format is set to none, it does nothing
 func (p *Printer) PagerDisplay(content string) error {
-	outputFormat := viper.GetString(outputFormatKey)
-	if outputFormat == NoneOutputFormat {
+	if isOutputDisabled() {
 		return nil
 	}
 
@@ -274,9 +283,10 @@ func (p *Printer) PagerDisplay(content string) error {
 	// -K: exits if an interrupt character is typed
 	pagerCmd := exec.Command("less", "-F", "-S", "-w", "-R", "-K")
 
-	pager, pagerExists := os.LookupEnv("PAGER")
-	if pagerExists && pager != "nil" && pager != "" {
-		pagerCmd = exec.Command(pager) // #nosec G204
+	// The variable can carry arguments, e.g. PAGER="less -R".
+	pager := strings.Fields(os.Getenv("PAGER"))
+	if len(pager) > 0 && pager[0] != "nil" {
+		pagerCmd = exec.Command(pager[0], pager[1:]...) // #nosec G204 G702 -- the user names their own pager
 	}
 
 	pagerCmd.Stdin = strings.NewReader(content)
@@ -291,6 +301,13 @@ func (p *Printer) PagerDisplay(content string) error {
 	}
 
 	return nil
+}
+
+// IsStdErrTerminal: progress is only animated on a terminal, not in a log file.
+func (p *Printer) IsStdErrTerminal() bool {
+	f, ok := p.StdErr.(*os.File)
+
+	return ok && term.IsTerminal(int(f.Fd())) //nolint:gosec // G115: a file descriptor fits an int
 }
 
 // Returns True if the verbosity level is set to Debug, False otherwise.

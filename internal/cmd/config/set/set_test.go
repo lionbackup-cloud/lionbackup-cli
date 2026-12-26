@@ -2,8 +2,7 @@ package set
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testutils"
@@ -26,7 +25,7 @@ func TestParseInput(t *testing.T) {
 		{
 			description: "project ID set",
 			flagValues: map[string]string{
-				globalflags.ProjectIdFlag: uuid.NewString(),
+				globalflags.ProjectIdFlag: uuid.New().String(),
 			},
 			isValid: true,
 			expectedModel: &inputModel{

@@ -1,6 +1,7 @@
 package delete
 
 import (
+	stdErrors "errors"
 	"fmt"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
@@ -64,7 +65,11 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 			}
 
 			if activeProfile == model.Profile {
-				params.Printer.Warn("The profile you are trying to delete is the active profile. The default profile will be set to active.\n")
+				if _, fromEnv := config.GetProfileFromEnv(); fromEnv {
+					params.Printer.Warn("The profile you are trying to delete is the active profile, selected by the environment variable %s. The default profile will be used until you change the variable.\n", config.ProfileEnvVar)
+				} else {
+					params.Printer.Warn("The profile you are trying to delete is the active profile. The default profile will be set to active.\n")
+				}
 			}
 
 			prompt := fmt.Sprintf("Are you sure you want to delete profile %q? (This cannot be undone)", model.Profile)
@@ -75,6 +80,15 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 			}
 
 			err = auth.DeleteProfileAuth(model.Profile)
+
+			// A profile without a key has to go on machines without a keyring too.
+			var keyringErr *errors.KeyringCleanupError
+			if stdErrors.As(err, &keyringErr) {
+				params.Printer.Warn("Could not check the keyring for a key of the profile %q: %v\n", model.Profile, keyringErr.Err)
+
+				err = nil
+			}
+
 			if err != nil {
 				return fmt.Errorf("delete profile authentication: %w", err)
 			}

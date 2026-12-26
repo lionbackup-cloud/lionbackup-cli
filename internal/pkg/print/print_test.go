@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
@@ -812,6 +813,12 @@ func TestPromptForConfirmation(t *testing.T) {
 			isValid:     false,
 		},
 		{
+			description: "yes without a line break",
+			input:       "y",
+			verbosity:   DebugLevel,
+			isValid:     true,
+		},
+		{
 			description: "no input with assume yes",
 			input:       "",
 			verbosity:   DebugLevel,
@@ -855,6 +862,55 @@ func TestPromptForConfirmation(t *testing.T) {
 				t.Errorf("should not have returned aborted error")
 			}
 		})
+	}
+}
+
+func TestPromptForConfirmationWithoutInput(t *testing.T) {
+	errOut := &bytes.Buffer{}
+	p := &Printer{StdIn: &bytes.Buffer{}, StdOut: io.Discard, StdErr: errOut, Verbosity: InfoLevel}
+
+	err := p.PromptForConfirmation("Sure?")
+	if !errors.Is(err, errNoConfirmationInput) || !strings.Contains(err.Error(), "--assume-yes") {
+		t.Errorf("got %v, want an error that names --assume-yes", err)
+	}
+
+	if n := strings.Count(errOut.String(), "Sure?"); n != 1 {
+		t.Errorf("asked %d times, want once", n)
+	}
+}
+
+func TestPagerWithArguments(t *testing.T) {
+	viper.Reset()
+
+	for _, pager := range []string{"cat -", "  cat  -u ", " "} {
+		t.Setenv("PAGER", pager)
+
+		if pager == " " {
+			// No pager named: the default one, or none where less is missing.
+			t.Setenv("PATH", "")
+		}
+
+		out := &bytes.Buffer{}
+		p := &Printer{StdOut: out, StdErr: io.Discard, Verbosity: InfoLevel}
+
+		if err := p.PagerDisplay("Test message"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := strings.TrimSpace(out.String()); got != "Test message" {
+			t.Errorf("PAGER=%q: got %q", pager, got)
+		}
+	}
+
+	// A pager that ran leaves the content as it is; the fallback adds a line break.
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PAGER", "cat -")
+
+	out := &bytes.Buffer{}
+	p := &Printer{StdOut: out, StdErr: io.Discard, Verbosity: InfoLevel}
+
+	if err := p.PagerDisplay("Test message"); err != nil || out.String() != "Test message" {
+		t.Errorf("the pager did not run: %q (%v)", out, err)
 	}
 }
 

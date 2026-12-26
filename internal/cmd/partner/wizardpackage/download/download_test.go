@@ -6,8 +6,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testparams"
@@ -16,8 +15,8 @@ import (
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testProjectId      = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testProjectId      = uuid.New().String()
 )
 
 func fixtureInputModel(mods ...func(model *inputModel)) *inputModel {

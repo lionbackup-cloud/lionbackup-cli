@@ -1,8 +1,10 @@
 package partnerutils
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -70,7 +72,7 @@ func TestWriteDownload(t *testing.T) {
 				}
 			}
 
-			err := WriteDownload(path, []byte("new"), tt.force)
+			err := WriteDownload(path, []byte("new"), tt.force, PublicFileMode)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("WriteDownload() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -88,7 +90,7 @@ func TestWriteDownload(t *testing.T) {
 
 	t.Run("new file is 0644", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "doc.pdf")
-		if err := WriteDownload(path, []byte("x"), false); err != nil {
+		if err := WriteDownload(path, []byte("x"), false, PublicFileMode); err != nil {
 			t.Fatalf("WriteDownload: %v", err)
 		}
 
@@ -103,9 +105,34 @@ func TestWriteDownload(t *testing.T) {
 		}
 	})
 
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("secret file is 0600, overwritten %v", force), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "wizard.zip")
+
+			if force {
+				if err := os.WriteFile(path, []byte("old"), 0o644); err != nil { //nolint:gosec // the case under test
+					t.Fatalf("prepare: %v", err)
+				}
+			}
+
+			if err := WriteDownload(path, []byte("x"), force, SecretFileMode); err != nil {
+				t.Fatalf("WriteDownload: %v", err)
+			}
+
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+				t.Errorf("mode = %v", info.Mode().Perm())
+			}
+		})
+	}
+
 	t.Run("missing directory", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing", "doc.pdf")
-		if err := WriteDownload(path, []byte("x"), false); err == nil {
+		if err := WriteDownload(path, []byte("x"), false, PublicFileMode); err == nil {
 			t.Fatal("expected an error")
 		}
 	})

@@ -14,6 +14,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/services/lionbackup/client"
 	lbUtils "git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/services/lionbackup/utils"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
 type inputModel struct {
@@ -66,22 +67,28 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 			}
 
 			// Call API
-			err = apiClient.CloseProject(ctx, model.ProjectId)
+			project, err := apiClient.CloseProject(ctx, model.ProjectId)
 			if err != nil {
 				return errors.NewRequestFailedError(err)
 			}
 
-			params.Printer.Info("Closed project %q\n", projectLabel)
-			params.Printer.Warn("%s", fmt.Sprintf("%s\n%s\n",
-				"If this was your default project, consider configuring a new project ID by running:",
-				"  $ lionbackup-cli config set --project-id <PROJECT_ID>",
-			))
-
-			return nil
+			return outputResult(params.Printer, model.OutputFormat, projectLabel, project)
 		},
 	}
 
 	return cmd
+}
+
+func outputResult(p *print.Printer, outputFormat, projectLabel string, project *sdk.Project) error {
+	return p.OutputResult(outputFormat, project, func() error {
+		p.Info("Closed project %q\n", projectLabel)
+		p.Warn("%s", fmt.Sprintf("%s\n%s\n",
+			"If this was your default project, consider configuring a new project ID by running:",
+			"  $ lionbackup-cli config set --project-id <PROJECT_ID>",
+		))
+
+		return nil
+	})
 }
 
 func parseInput(p *print.Printer, cmd *cobra.Command, _ []string) (*inputModel, error) {

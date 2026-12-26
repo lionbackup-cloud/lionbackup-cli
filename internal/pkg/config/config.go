@@ -1,12 +1,16 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/fileutils"
 )
 
 // Supported config keys
@@ -110,14 +114,52 @@ func initConfig(configPath string) {
 	viper.SetEnvPrefix("lionbackup")
 }
 
-// Write saves the config file (wrapping `viper.WriteConfig`) and ensures that its directory exists
-func Write() error {
-	err := os.MkdirAll(configFolderPath, 0o750)
+// Update writes the given settings into the active profile's config file, removes
+// those in unset and leaves the rest of the file as it is. viper.WriteConfig is no
+// alternative: it writes every current value, so also what an environment variable
+// or a flag set for this one run.
+func Update(set map[string]any, unset []string) error {
+	path := getConfigFilePath(configFolderPath)
+
+	content, exists, err := fileutils.ReadFileIfExists(path)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+
+	stored := map[string]any{}
+
+	if exists {
+		err = json.Unmarshal([]byte(content), &stored)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+	}
+
+	// viper ignores the case of a key, so a key written by hand is the same one.
+	settings := make(map[string]any, len(stored)+len(set))
+	for key, value := range stored {
+		settings[strings.ToLower(key)] = value
+	}
+
+	for _, key := range unset {
+		delete(settings, key)
+	}
+
+	for key, value := range set {
+		settings[key] = value
+	}
+
+	raw, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+
+	err = os.MkdirAll(configFolderPath, 0o750)
 	if err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
 
-	return viper.WriteConfig()
+	return fileutils.WriteFileAtomic(path, append(raw, '\n'), 0o600)
 }
 
 // All config keys should be set to a default value so that they can be set as an environment variable

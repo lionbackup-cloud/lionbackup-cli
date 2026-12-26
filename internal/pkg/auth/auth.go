@@ -1,17 +1,19 @@
 package auth
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
+	pkgErrors "git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/errors"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
 )
 
@@ -61,25 +63,16 @@ func GetCredentials(p *print.Printer) (*Credentials, error) {
 		return &Credentials{APIKey: key}, nil
 	}
 
-	flow, err := GetAuthFlow()
+	err := CheckActivated()
 	if err != nil {
-		// Nothing stored yet: neither keyring entry nor fallback file.
-		if errors.Is(err, fs.ErrNotExist) {
-			p.Debug(print.DebugLevel, "no stored credentials: %v", err)
+		p.Debug(print.DebugLevel, "no stored credentials: %v", err)
 
-			return nil, ErrNotAuthenticated
-		}
-
-		return nil, fmt.Errorf("get authentication flow: %w", err)
-	}
-
-	if flow != AUTH_FLOW_SERVICE_ACCOUNT_KEY {
-		return nil, ErrNotAuthenticated
+		return nil, err
 	}
 
 	key, err := GetAuthField(API_KEY)
 	if err != nil {
-		return nil, fmt.Errorf("get service account key: %w", err)
+		return nil, storageError(err)
 	}
 
 	if key == "" {
@@ -89,6 +82,52 @@ func GetCredentials(p *print.Printer) (*Credentials, error) {
 	p.Debug(print.DebugLevel, "authenticating with the activated service account key")
 
 	return &Credentials{APIKey: key, Stored: true}, nil
+}
+
+// CheckActivated returns nil when the active profile has an activated service
+// account, ErrNotAuthenticated when it has none, or why that cannot be told.
+func CheckActivated() error {
+	flow, err := GetAuthFlow()
+	if err != nil {
+		return storageError(err)
+	}
+
+	if flow != AUTH_FLOW_SERVICE_ACCOUNT_KEY {
+		return ErrNotAuthenticated
+	}
+
+	return nil
+}
+
+// WarnIfNotActivated tells the user what is missing before the profile that has
+// just become active can be used.
+func WarnIfNotActivated(p *print.Printer, profileLabel string) {
+	err := CheckActivated()
+
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrNotAuthenticated):
+		p.Warn("The %s is not authenticated, please authenticate using the 'lionbackup-cli auth activate-service-account' command.\n", profileLabel)
+	default:
+		p.Warn("Could not check whether the %s is authenticated: %v\n", profileLabel, err)
+	}
+}
+
+// storageError tells "nothing is stored" from a storage that cannot be read,
+// such as a locked keyring.
+func storageError(err error) error {
+	var keyringErr *pkgErrors.KeyringUnavailableError
+
+	switch {
+	case errors.Is(err, errDamagedTextFile):
+		return fmt.Errorf("%w. Activate the service account again: lionbackup-cli auth activate-service-account --api-key -", err)
+	case errors.As(err, &keyringErr):
+		return keyringErr
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errValueNotFound):
+		return ErrNotAuthenticated
+	default:
+		return fmt.Errorf("read the stored credentials: %w", err)
+	}
 }
 
 // FindAPIKey looks for a key when activate-service-account got none: the
@@ -135,16 +174,23 @@ func FindAPIKey(p *print.Printer) (string, error) {
 // ActivateServiceAccount stores the key and what GET /whoami answered for it,
 // replacing whatever the profile held before.
 func ActivateServiceAccount(apiKey, serviceAccount, ownerEmail string) error {
-	for _, key := range authFieldKeys {
-		_ = DeleteAuthField(key)
-	}
-
-	return SetAuthFieldMap(map[authFieldKey]string{
+	err := SetAuthFieldMap(map[authFieldKey]string{
 		authFlowType:    string(AUTH_FLOW_SERVICE_ACCOUNT_KEY),
 		API_KEY:         apiKey,
 		SERVICE_ACCOUNT: serviceAccount,
 		OWNER_EMAIL:     ownerEmail,
 	})
+	if err != nil {
+		return err
+	}
+
+	// The token of the key before. It is bound to that key (cachedToken), so it
+	// would not be used in any case.
+	for _, key := range []authFieldKey{ACCESS_TOKEN, ACCESS_TOKEN_EXPIRES_AT_UNIX} {
+		_ = DeleteAuthField(key)
+	}
+
+	return nil
 }
 
 // APIKeyFallbackFile returns the path of the active profile's fallback file
@@ -160,43 +206,59 @@ func APIKeyFallbackFile() string {
 		return ""
 	}
 
-	return filepath.Join(config.GetProfileFolderPath(profile), textFileName)
+	return textFilePath(profile)
 }
 
 // storageTokenCache keeps the exchanged JWT of an activated service account in
 // the auth storage (sdk.TokenCache).
 type storageTokenCache struct {
-	p *print.Printer
+	p       *print.Printer
+	binding string
+}
+
+// cachedToken is the value of ACCESS_TOKEN: one entry, so that a token never
+// meets the expiry of another one.
+type cachedToken struct {
+	Token         string `json:"token"`
+	ExpiresAtUnix int64  `json:"expires_at_unix"`
+	// Binding names the token endpoint and the key the token was exchanged
+	// with. A profile pointed at another environment, or activated with another
+	// key, does not get it.
+	Binding string `json:"binding"`
 }
 
 func (c storageTokenCache) Load() (string, time.Time) {
-	fields := map[authFieldKey]string{ACCESS_TOKEN: "", ACCESS_TOKEN_EXPIRES_AT_UNIX: ""}
-	if err := GetAuthFieldMap(fields); err != nil {
-		return "", time.Time{}
-	}
-
-	unix, err := strconv.ParseInt(fields[ACCESS_TOKEN_EXPIRES_AT_UNIX], 10, 64)
+	raw, err := GetAuthField(ACCESS_TOKEN)
 	if err != nil {
 		return "", time.Time{}
 	}
 
-	return fields[ACCESS_TOKEN], time.Unix(unix, 0)
+	var cached cachedToken
+	if err := json.Unmarshal([]byte(raw), &cached); err != nil || cached.Binding != c.binding {
+		return "", time.Time{}
+	}
+
+	return cached.Token, time.Unix(cached.ExpiresAtUnix, 0)
 }
 
 func (c storageTokenCache) Store(token string, until time.Time) {
-	err := SetAuthFieldMap(map[authFieldKey]string{
-		ACCESS_TOKEN:                 token,
-		ACCESS_TOKEN_EXPIRES_AT_UNIX: strconv.FormatInt(until.Unix(), 10),
-	})
+	raw, err := json.Marshal(cachedToken{Token: token, ExpiresAtUnix: until.Unix(), Binding: c.binding})
+	if err == nil {
+		err = SetAuthField(ACCESS_TOKEN, string(raw))
+	}
+
 	if err != nil {
 		c.p.Debug(print.WarningLevel, "cache the access token: %v", err)
 	}
 }
 
-// TokenCache returns the cache for the activated service account's tokens.
-func TokenCache(p *print.Printer) interface {
+// TokenCache returns the cache for the tokens the activated service account's
+// key is exchanged for at tokenEndpoint.
+func TokenCache(p *print.Printer, tokenEndpoint, apiKey string) interface {
 	Load() (string, time.Time)
 	Store(string, time.Time)
 } {
-	return storageTokenCache{p: p}
+	sum := sha256.Sum256([]byte(tokenEndpoint + "\n" + apiKey))
+
+	return storageTokenCache{p: p, binding: hex.EncodeToString(sum[:])}
 }

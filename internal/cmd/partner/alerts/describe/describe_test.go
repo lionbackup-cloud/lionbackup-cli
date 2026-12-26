@@ -2,8 +2,7 @@ package describe
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -13,7 +12,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testOrganizationId = uuid.NewString()
+var testOrganizationId = uuid.New().String()
 
 func TestParseInput(t *testing.T) {
 	tests := []struct {

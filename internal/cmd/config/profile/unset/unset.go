@@ -9,7 +9,6 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/auth"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/examples"
-	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
 
 	"github.com/spf13/cobra"
 )
@@ -36,14 +35,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 
 			params.Printer.Info("Profile unset successfully. The default profile will be used.\n")
 
-			flow, err := auth.GetAuthFlow()
-			if err != nil {
-				params.Printer.Debug(print.WarningLevel, "both keyring and text file storage failed to find a valid authentication flow for the active profile")
-				params.Printer.Warn("The default profile is not authenticated, please authenticate using the 'lionbackup-cli auth activate-service-account' command.\n")
-				return nil
-			}
-
-			params.Printer.Debug(print.DebugLevel, "found valid authentication flow for active profile: %s", flow)
+			auth.WarnIfNotActivated(params.Printer, "default profile")
 
 			return nil
 		},

@@ -1,10 +1,11 @@
 package create
 
 import (
+	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -15,8 +16,8 @@ import (
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testZoneId         = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testZoneId         = uuid.New().String()
 )
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
@@ -114,6 +115,16 @@ func TestParseInput(t *testing.T) {
 			isValid: false,
 		},
 		{
+			description: "name of 100 characters with two bytes each",
+			flagValues: fixtureFlagValues(func(flagValues map[string]string) {
+				flagValues[nameFlag] = strings.Repeat("ü", 100)
+			}),
+			isValid: true,
+			expectedModel: fixtureInputModel(func(model *inputModel) {
+				model.Name = strings.Repeat("ü", 100)
+			}),
+		},
+		{
 			description: "name too long",
 			flagValues: fixtureFlagValues(func(flagValues map[string]string) {
 				flagValues[nameFlag] = string(make([]byte, 101))
@@ -202,14 +213,14 @@ func TestOutputResult(t *testing.T) {
 		{
 			description: "base",
 			model:       fixtureInputModel(),
-			resp:        &sdk.Project{ID: uuid.NewString(), Name: "Office"},
+			resp:        &sdk.Project{ID: uuid.New().String(), Name: "Office"},
 		},
 		{
 			description: "json",
 			model: fixtureInputModel(func(model *inputModel) {
 				model.OutputFormat = print.JSONOutputFormat
 			}),
-			resp: &sdk.Project{ID: uuid.NewString(), Name: "Office"},
+			resp: &sdk.Project{ID: uuid.New().String(), Name: "Office"},
 		},
 	}
 

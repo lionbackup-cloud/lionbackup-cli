@@ -2,6 +2,8 @@ package globalflags
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/flags"
@@ -26,16 +28,19 @@ const (
 )
 
 var (
+	outputFormats = []string{print.JSONOutputFormat, print.PrettyOutputFormat, print.NoneOutputFormat, print.YAMLOutputFormat}
+	verbosities   = []string{DebugVerbosity, InfoVerbosity, WarningVerbosity, ErrorVerbosity}
+
 	OutputFormatFlag = flags.StringEnumFlag(
 		"output-format",
-		[]string{print.JSONOutputFormat, print.PrettyOutputFormat, print.NoneOutputFormat, print.YAMLOutputFormat},
+		outputFormats,
 		"Output format,",
 		flags.StringEnumIgnoreCase[string](),
 		flags.StringEnumShortHand[string]("o"),
 	)
 	VerbosityFlag = flags.StringEnumFlag(
 		"verbosity",
-		[]string{DebugVerbosity, InfoVerbosity, WarningVerbosity, ErrorVerbosity},
+		verbosities,
 		"Verbosity of the CLI,",
 		flags.StringEnumDefaultValue(VerbosityDefault),
 		flags.StringEnumIgnoreCase[string](),
@@ -89,12 +94,32 @@ func Configure(flagSet *pflag.FlagSet) error {
 	return nil
 }
 
+// Validate checks the settings with a fixed set of values that can also come from
+// an environment variable or a config file, where no flag checks them.
+func Validate() error {
+	for _, setting := range []struct {
+		key    string
+		values []string
+	}{
+		{config.OutputFormatKey, outputFormats},
+		{config.VerbosityKey, verbosities},
+	} {
+		value := viper.GetString(setting.key)
+		if value != "" && !slices.Contains(setting.values, strings.ToLower(value)) {
+			return fmt.Errorf("the value %q of %s is invalid, possible values are: %s.\n\nIt comes from the environment variable LIONBACKUP_%s or from the configuration; to remove it there, run:\n  $ lionbackup-cli config unset --%s",
+				value, setting.key, strings.Join(setting.values, ", "), strings.ToUpper(setting.key), strings.ReplaceAll(setting.key, "_", "-"))
+		}
+	}
+
+	return nil
+}
+
 func Parse(_ *print.Printer, _ *cobra.Command) *GlobalFlagModel {
 	return &GlobalFlagModel{
 		Async:        viper.GetBool(config.AsyncKey),
 		AssumeYes:    viper.GetBool(config.AssumeYesKey),
-		OutputFormat: viper.GetString(config.OutputFormatKey),
+		OutputFormat: strings.ToLower(viper.GetString(config.OutputFormatKey)),
 		ProjectId:    viper.GetString(config.ProjectIdKey),
-		Verbosity:    viper.GetString(config.VerbosityKey),
+		Verbosity:    strings.ToLower(viper.GetString(config.VerbosityKey)),
 	}
 }

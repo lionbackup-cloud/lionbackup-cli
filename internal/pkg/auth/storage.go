@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
 	pkgErrors "git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/errors"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/fileutils"
 
 	"github.com/zalando/go-keyring"
 )
@@ -24,6 +27,7 @@ type AuthFlow string
 const (
 	keyringService     = "lionbackup-cli"
 	textFileName       = "cli-auth-storage.txt"
+	lockFileName       = "cli-auth-storage.lock"
 	envAccessTokenName = "LIONBACKUP_ACCESS_TOKEN"
 	envAPIKeyName      = "LIONBACKUP_API_KEY"
 )
@@ -31,9 +35,10 @@ const (
 const (
 	// API_KEY is the service account's API key from the portal (Developer).
 	API_KEY authFieldKey = "api_key"
-	// ACCESS_TOKEN and ACCESS_TOKEN_EXPIRES_AT_UNIX cache the JWT the key was
-	// last exchanged for, so not every command pays a token exchange.
-	ACCESS_TOKEN                 authFieldKey = "access_token"
+	// ACCESS_TOKEN caches the JWT the key was last exchanged for (cachedToken),
+	// so not every command pays a token exchange.
+	ACCESS_TOKEN authFieldKey = "access_token"
+	// ACCESS_TOKEN_EXPIRES_AT_UNIX was written until 0.1.1; it is only deleted.
 	ACCESS_TOKEN_EXPIRES_AT_UNIX authFieldKey = "access_token_expires_at_unix"
 	// SERVICE_ACCOUNT and OWNER_EMAIL are what GET /whoami answered on
 	// activation, for config profile list and auth whoami without a request.
@@ -60,56 +65,67 @@ func SetAuthFlow(value AuthFlow) error {
 	return SetAuthField(authFlowType, string(value))
 }
 
+var (
+	errValueNotFound = errors.New("value not found")
+	// errDamagedTextFile: the fallback file holds nothing that can be read.
+	errDamagedTextFile = errors.New("the stored credentials are damaged")
+)
+
 // Sets the values in the auth storage according to the given map
 func SetAuthFieldMap(keyMap map[authFieldKey]string) error {
-	for key, value := range keyMap {
-		err := SetAuthField(key, value)
-		if err != nil {
-			return fmt.Errorf("set auth field \"%s\": %w", key, err)
-		}
-	}
-
-	return nil
-}
-
-func SetAuthField(key authFieldKey, value string) error {
 	activeProfile, err := config.GetProfile()
 	if err != nil {
 		return fmt.Errorf("get profile: %w", err)
 	}
 
-	return setAuthFieldWithProfile(activeProfile, key, value)
+	return setAuthFieldsWithProfile(activeProfile, keyMap)
+}
+
+func SetAuthField(key authFieldKey, value string) error {
+	return SetAuthFieldMap(map[authFieldKey]string{key: value})
 }
 
 func setAuthFieldWithProfile(profile string, key authFieldKey, value string) error {
-	err := setAuthFieldInKeyring(profile, key, value)
-	if err != nil {
-		errFallback := setAuthFieldInEncodedTextFile(profile, key, value)
-		if errFallback != nil {
-			return fmt.Errorf("write to keyring failed (%w), try writing to encoded text file: %w", err, errFallback)
-		}
-		// If writing to the text file succeeded as a fallback, clean up any stale key in the keyring
-		// so GetAuthField won't return outdated credentials.
-		errDelete := deleteAuthFieldInKeyring(profile, key)
-		if errDelete != nil {
-			// Ignore if key was not found or platform does not support keyring
-			if errors.Is(errDelete, keyring.ErrNotFound) || errors.Is(errDelete, keyring.ErrUnsupportedPlatform) {
-				return nil
-			}
-			// If delete failed for the same reason as write (e.g. D-Bus missing, daemon unavailable,
-			// or headless CI/Docker environment), ignore as the keyring service is non-functional.
-			if errDelete.Error() == err.Error() {
-				return nil
-			}
+	return setAuthFieldsWithProfile(profile, map[authFieldKey]string{key: value})
+}
 
-			return fmt.Errorf("cleanup stale key from keyring: %w", errDelete)
+// setAuthFieldsWithProfile stores the fields in the keyring. What the keyring
+// does not take goes into the fallback file, in one write.
+func setAuthFieldsWithProfile(profile string, fields map[authFieldKey]string) error {
+	var (
+		errKeyring error
+		inKeyring  []authFieldKey
+	)
+
+	inFile := map[authFieldKey]string{}
+
+	for key, value := range fields {
+		err := setAuthFieldInKeyring(profile, key, value)
+		if err != nil {
+			errKeyring = err
+			inFile[key] = value
+
+			continue
 		}
-	} else {
-		// If writing to the keyring succeeded, clean up any old entry from the encoded text file.
-		errCleanup := deleteAuthFieldInEncodedTextFile(profile, key)
-		if errCleanup != nil {
-			return fmt.Errorf("saved to keyring, but failed to clean up legacy fallback file: %w", errCleanup)
+
+		inKeyring = append(inKeyring, key)
+	}
+
+	// The file is read first, so an entry of a field that is in the keyring
+	// now has to go.
+	err := updateEncodedTextFile(profile, inFile, inKeyring)
+	if err != nil {
+		if errKeyring != nil {
+			return fmt.Errorf("write to keyring failed (%w), try writing to encoded text file: %w", errKeyring, err)
 		}
+
+		return fmt.Errorf("saved to keyring, but failed to clean up the fallback file: %w", err)
+	}
+
+	// Best effort: an older value in a keyring that is out of reach is never
+	// read while the file has the field, and logout reports it.
+	for key := range inFile {
+		_ = deleteAuthFieldInKeyring(profile, key)
 	}
 
 	return nil
@@ -154,57 +170,7 @@ func deleteAuthFieldWithProfile(profile string, key authFieldKey) error {
 }
 
 func deleteAuthFieldInEncodedTextFile(activeProfile string, key authFieldKey) error {
-	textFileDir := config.GetProfileFolderPath(activeProfile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
-
-	contentEncoded, err := os.ReadFile(textFilePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read file: %w", err)
-	}
-
-	contentBytes, err := base64.StdEncoding.DecodeString(string(contentEncoded))
-	if err != nil {
-		return fmt.Errorf("decode file: %w", err)
-	}
-
-	content := map[authFieldKey]string{}
-
-	err = json.Unmarshal(contentBytes, &content)
-	if err != nil {
-		return fmt.Errorf("unmarshal file: %w", err)
-	}
-
-	if _, ok := content[key]; !ok {
-		return nil
-	}
-
-	delete(content, key)
-
-	if len(content) == 0 {
-		err = os.Remove(textFilePath)
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove empty encoded text file: %w", err)
-		}
-
-		return nil
-	}
-
-	contentBytes, err = json.Marshal(content)
-	if err != nil {
-		return fmt.Errorf("marshal file: %w", err)
-	}
-
-	contentEncoded = []byte(base64.StdEncoding.EncodeToString(contentBytes))
-
-	err = os.WriteFile(textFilePath, contentEncoded, 0o600)
-	if err != nil {
-		return fmt.Errorf("write file: %w", err)
-	}
-
-	return nil
+	return updateEncodedTextFile(activeProfile, nil, []authFieldKey{key})
 }
 
 func deleteAuthFieldInKeyring(activeProfile string, key authFieldKey) error {
@@ -217,46 +183,114 @@ func deleteAuthFieldInKeyring(activeProfile string, key authFieldKey) error {
 }
 
 func setAuthFieldInEncodedTextFile(activeProfile string, key authFieldKey, value string) error {
-	err := createEncodedTextFile(activeProfile)
+	return updateEncodedTextFile(activeProfile, map[authFieldKey]string{key: value}, nil)
+}
+
+func textFilePath(profile string) string {
+	return filepath.Join(config.GetProfileFolderPath(profile), textFileName)
+}
+
+// updateEncodedTextFile changes the fallback file under its lock and replaces it
+// as a whole: commands running at the same time neither lose each other's fields
+// nor read half a file. The file is created for the first field and removed with
+// the last one.
+func updateEncodedTextFile(profile string, set map[authFieldKey]string, remove []authFieldKey) error {
+	path := textFilePath(profile)
+
+	if len(set) == 0 {
+		_, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+	}
+
+	err := os.MkdirAll(filepath.Dir(path), 0o750)
 	if err != nil {
+		return fmt.Errorf("create file dir: %w", err)
+	}
+
+	defer lockTextFile(profile, true)()
+
+	// Nothing can be read from a damaged file any more, so it is replaced: it
+	// must not stand in the way of a new activation or a logout.
+	content, err := readEncodedTextFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errDamagedTextFile) {
 		return err
 	}
 
-	textFileDir := config.GetProfileFolderPath(activeProfile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
-
-	contentEncoded, err := os.ReadFile(textFilePath)
-	if err != nil {
-		return fmt.Errorf("read file: %w", err)
+	if content == nil {
+		content = map[authFieldKey]string{}
 	}
 
-	contentBytes, err := base64.StdEncoding.DecodeString(string(contentEncoded))
-	if err != nil {
-		return fmt.Errorf("decode file: %w", err)
+	for _, key := range remove {
+		delete(content, key)
 	}
 
-	content := map[authFieldKey]string{}
+	maps.Copy(content, set)
 
-	err = json.Unmarshal(contentBytes, &content)
-	if err != nil {
-		return fmt.Errorf("unmarshal file: %w", err)
+	if len(content) == 0 {
+		err = removeOrEmpty(path)
+		if err != nil {
+			return fmt.Errorf("remove empty encoded text file: %w", err)
+		}
+
+		return nil
 	}
 
-	content[key] = value
-
-	contentBytes, err = json.Marshal(content)
+	contentBytes, err := json.Marshal(content)
 	if err != nil {
 		return fmt.Errorf("marshal file: %w", err)
 	}
 
-	contentEncoded = []byte(base64.StdEncoding.EncodeToString(contentBytes))
-
-	err = os.WriteFile(textFilePath, contentEncoded, 0o600)
+	err = fileutils.WriteFileAtomic(path, []byte(base64.StdEncoding.EncodeToString(contentBytes)), 0o600)
 	if err != nil {
 		return fmt.Errorf("write file: %w", err)
 	}
 
 	return nil
+}
+
+func readEncodedTextFile(path string) (map[authFieldKey]string, error) {
+	contentEncoded, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read file: %w", err)
+	}
+
+	content := map[authFieldKey]string{}
+
+	// Emptied by removeOrEmpty.
+	if len(contentEncoded) == 0 {
+		return content, nil
+	}
+
+	contentBytes, err := base64.StdEncoding.DecodeString(string(contentEncoded))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode %s: %w", errDamagedTextFile, path, err)
+	}
+
+	err = json.Unmarshal(contentBytes, &content)
+	if err != nil {
+		return nil, fmt.Errorf("%w: unmarshal %s: %w", errDamagedTextFile, path, err)
+	}
+
+	return content, nil
+}
+
+// lockTextFile waits for the lock of the profile's fallback file and returns the
+// function that releases it. Without a lock (a read-only folder, a file system
+// that has none) the caller goes on: the file is still only replaced as a whole.
+func lockTextFile(profile string, exclusive bool) (unlock func()) {
+	path := filepath.Join(config.GetProfileFolderPath(profile), lockFileName)
+
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return func() {}
+	}
+
+	// Closing the file releases the lock, also when the process dies.
+	_ = lockFile(f, exclusive)
+
+	return func() { _ = f.Close() }
 }
 
 // Populates the values in the given map according to the auth storage
@@ -287,15 +321,22 @@ func GetAuthField(key authFieldKey) (string, error) {
 	return getAuthFieldWithProfile(activeProfile, key)
 }
 
+// getAuthFieldWithProfile reads the fallback file first: a field is only in it
+// when the keyring did not take the latest value, so a value in the keyring is
+// older.
 func getAuthFieldWithProfile(profile string, key authFieldKey) (string, error) {
-	value, err := getAuthFieldFromKeyring(profile, key)
-	if err != nil {
-		var errFallback error
+	value, errFile := getAuthFieldFromEncodedTextFile(profile, key)
+	if errFile == nil {
+		return value, nil
+	}
 
-		value, errFallback = getAuthFieldFromEncodedTextFile(profile, key)
-		if errFallback != nil {
-			return "", fmt.Errorf("read from keyring: %w, read from encoded file as fallback: %w", err, errFallback)
+	value, errKeyring := getAuthFieldFromKeyring(profile, key)
+	if errKeyring != nil {
+		if !isNotInKeyring(errKeyring) {
+			errKeyring = &pkgErrors.KeyringUnavailableError{Err: errKeyring}
 		}
+
+		return "", fmt.Errorf("read from encoded file: %w, read from keyring: %w", errFile, errKeyring)
 	}
 
 	return value, nil
@@ -311,59 +352,26 @@ func getAuthFieldFromKeyring(activeProfile string, key authFieldKey) (string, er
 }
 
 func getAuthFieldFromEncodedTextFile(activeProfile string, key authFieldKey) (string, error) {
-	textFileDir := config.GetProfileFolderPath(activeProfile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
+	path := textFilePath(activeProfile)
 
-	contentEncoded, err := os.ReadFile(textFilePath)
+	_, err := os.Stat(path)
 	if err != nil {
 		return "", fmt.Errorf("read file: %w", err)
 	}
 
-	contentBytes, err := base64.StdEncoding.DecodeString(string(contentEncoded))
-	if err != nil {
-		return "", fmt.Errorf("decode file: %w", err)
-	}
+	defer lockTextFile(activeProfile, false)()
 
-	var content map[authFieldKey]string
-
-	err = json.Unmarshal(contentBytes, &content)
+	content, err := readEncodedTextFile(path)
 	if err != nil {
-		return "", fmt.Errorf("unmarshal file: %w", err)
+		return "", err
 	}
 
 	value, ok := content[key]
 	if !ok {
-		return "", fmt.Errorf("value not found")
+		return "", errValueNotFound
 	}
 
 	return value, nil
-}
-
-// Checks if the encoded text file exist.
-// If it doesn't, creates it with the content "{}" encoded.
-// If it does, does nothing (and returns nil).
-func createEncodedTextFile(activeProfile string) error {
-	textFileDir := config.GetProfileFolderPath(activeProfile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
-
-	err := os.MkdirAll(textFileDir, 0o750)
-	if err != nil {
-		return fmt.Errorf("create file dir: %w", err)
-	}
-
-	_, err = os.Stat(textFilePath)
-	if !os.IsNotExist(err) {
-		return nil
-	}
-
-	contentEncoded := base64.StdEncoding.EncodeToString([]byte("{}"))
-
-	err = os.WriteFile(textFilePath, []byte(contentEncoded), 0o600)
-	if err != nil {
-		return fmt.Errorf("create file: %w", err)
-	}
-
-	return nil
 }
 
 // GetProfileEmail returns the service account and its owner associated with the given profile, as
@@ -387,30 +395,18 @@ func GetProfileEmail(profile string) string {
 	return fmt.Sprintf("%s (%s)", account, owner)
 }
 
+// LogoutUser removes the active profile's credentials. A KeyringCleanupError
+// means that the fallback file is gone, but the keyring may still have the key.
 func LogoutUser() error {
-	for _, key := range authFieldKeys {
-		err := DeleteAuthField(key)
-		if err != nil {
-			return fmt.Errorf("delete auth field \"%s\": %w", key, err)
-		}
-	}
-
 	activeProfile, err := config.GetProfile()
 	if err != nil {
 		return fmt.Errorf("get profile: %w", err)
 	}
 
-	textFileDir := config.GetProfileFolderPath(activeProfile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
-
-	err = os.Remove(textFilePath)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove auth storage file: %w", err)
-	}
-
-	return nil
+	return deleteAllAuthFields(activeProfile)
 }
 
+// DeleteProfileAuth removes the credentials of a profile, like LogoutUser.
 func DeleteProfileAuth(profile string) error {
 	err := config.ValidateProfile(profile)
 	if err != nil {
@@ -421,20 +417,101 @@ func DeleteProfileAuth(profile string) error {
 		return &pkgErrors.DeleteDefaultProfile{DefaultProfile: config.DefaultProfileName}
 	}
 
+	return deleteAllAuthFields(profile)
+}
+
+// deleteAllAuthFields removes the credentials from both places, also when one of
+// them fails.
+func deleteAllAuthFields(profile string) error {
+	keyInFile, errFile := removeTextFile(profile)
+
+	var errKeyring error
+
 	for _, key := range authFieldKeys {
-		err := deleteAuthFieldWithProfile(profile, key)
-		if err != nil {
-			return fmt.Errorf("delete auth field \"%s\": %w", key, err)
+		err := deleteAuthFieldInKeyring(profile, key)
+		if err != nil && !isNotInKeyring(err) && errKeyring == nil {
+			errKeyring = err
 		}
 	}
 
-	textFileDir := config.GetProfileFolderPath(profile)
-	textFilePath := filepath.Join(textFileDir, textFileName)
+	if errKeyring != nil {
+		errKeyring = &pkgErrors.KeyringCleanupError{Err: errKeyring, RemovedFromFile: keyInFile && errFile == nil}
+	}
 
-	err = os.Remove(textFilePath)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove auth storage file: %w", err)
+	if errFile != nil {
+		errFile = fmt.Errorf("remove auth storage file: %w", errFile)
+	}
+
+	// Not wrapped together: a caller may take a KeyringCleanupError as a warning,
+	// but not that the file is still there.
+	if errFile != nil && errKeyring != nil {
+		return fmt.Errorf("%w; %s", errFile, errKeyring.Error())
+	}
+
+	return errors.Join(errFile, errKeyring)
+}
+
+// removeTextFile removes the fallback file and reports whether it held the key.
+// The lock keeps a command that is just caching a token from writing the file
+// back.
+func removeTextFile(profile string) (keyInFile bool, err error) {
+	path := textFilePath(profile)
+
+	// A copy of the content is left when a command was killed while it wrote.
+	// The file can be a symbolic link: the content is where it points.
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		target = path
+	}
+
+	leftovers, err := filepath.Glob(target + ".*" + fileutils.TemporarySuffix)
+	if err != nil {
+		return false, fmt.Errorf("find temporary files: %w", err)
+	}
+
+	_, err = os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) && len(leftovers) == 0 {
+		return false, nil
+	}
+
+	defer lockTextFile(profile, true)()
+
+	content, _ := readEncodedTextFile(target) //nolint:errcheck // a damaged file holds no key
+	_, keyInFile = content[API_KEY]
+
+	for _, file := range append(leftovers, path) {
+		err := removeOrEmpty(file)
+		if err != nil {
+			return keyInFile, err
+		}
+	}
+
+	return keyInFile, nil
+}
+
+// removeOrEmpty removes a file with credentials, or empties it where it cannot be
+// removed: mounted on its own, or in a read-only folder. For a symbolic link that
+// is the file it points to.
+func removeOrEmpty(path string) error {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		target = path
+	}
+
+	err = os.Remove(target)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && os.Truncate(target, 0) != nil {
+		return err
+	}
+
+	if target != path {
+		_ = os.Remove(path) // a link to nothing, or to an empty file
 	}
 
 	return nil
+}
+
+// isNotInKeyring: the keyring answered that it does not have the field, or this
+// platform has no keyring. Any other error leaves open what it holds.
+func isNotInKeyring(err error) bool {
+	return errors.Is(err, keyring.ErrNotFound) || errors.Is(err, keyring.ErrUnsupportedPlatform)
 }

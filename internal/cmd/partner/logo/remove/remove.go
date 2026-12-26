@@ -26,6 +26,11 @@ type inputModel struct {
 	OrganizationId string
 }
 
+// result is the JSON output: whether there was a logo to remove.
+type result struct {
+	Removed bool `json:"removed"`
+}
+
 func NewCmd(params *types.CmdParams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove",
@@ -67,15 +72,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				return errors.NewRequestFailedError(err)
 			}
 
-			if !removed {
-				params.Printer.Info("The partner organization with ID %q has no logo\n", model.OrganizationId)
-
-				return nil
-			}
-
-			params.Printer.Info("Removed the logo of the partner organization with ID %q\n", model.OrganizationId)
-
-			return nil
+			return outputResult(params.Printer, model, removed)
 		},
 	}
 	configureFlags(cmd)
@@ -101,4 +98,20 @@ func parseInput(p *print.Printer, cmd *cobra.Command, _ []string) (*inputModel, 
 	p.DebugInputModel(model)
 
 	return &model, nil
+}
+
+func outputResult(p *print.Printer, model *inputModel, removed bool) error {
+	if model == nil || model.GlobalFlagModel == nil {
+		return fmt.Errorf("input model is empty")
+	}
+
+	return p.OutputResult(model.OutputFormat, result{Removed: removed}, func() error {
+		if removed {
+			p.Info("Removed the logo of the partner organization with ID %q\n", model.OrganizationId)
+		} else {
+			p.Info("The partner organization with ID %q has no logo\n", model.OrganizationId)
+		}
+
+		return nil
+	})
 }

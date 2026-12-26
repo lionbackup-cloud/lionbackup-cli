@@ -45,8 +45,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 
 			accessToken, err := apiClient.AccessToken(context.Background())
 			if err != nil {
-				params.Printer.Debug(print.ErrorLevel, "get access token: %v", err)
-				return &cliErr.AuthError{}
+				return cliErr.NewRequestFailedError(err)
 			}
 
 			switch model.OutputFormat {

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/inhies/go-bytesize"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -92,7 +92,20 @@ func ConvertInt32PToFloat32P(i *int32) *float32 {
 	return &f
 }
 
+// ValidateURLDomain checks that value is an https URL of the allowed domain (allowed_url_domain).
 func ValidateURLDomain(value string) error {
+	return ValidateURLOfDomain(value, viper.GetString(config.AllowedUrlDomainKey))
+}
+
+// IsDomainOf reports whether name is domain or one of its subdomains.
+func IsDomainOf(name, domain string) bool {
+	name, domain = strings.ToLower(name), strings.ToLower(domain)
+
+	return name == domain || strings.HasSuffix(name, "."+domain)
+}
+
+// ValidateURLOfDomain checks that value is an https URL of domain; an empty domain allows every host.
+func ValidateURLOfDomain(value, domain string) error {
 	urlStruct, err := url.Parse(value)
 	if err != nil {
 		return fmt.Errorf("parse url: %w", err)
@@ -110,16 +123,8 @@ func ValidateURLDomain(value string) error {
 		return fmt.Errorf("unsupported protocol: %s", urlStruct.Scheme)
 	}
 
-	allowedUrlDomain := viper.GetString(config.AllowedUrlDomainKey)
-	if allowedUrlDomain == "" {
-		return nil
-	}
-
-	urlHost = strings.ToLower(urlHost)
-
-	allowedUrlDomain = strings.ToLower(allowedUrlDomain)
-	if urlHost != allowedUrlDomain && !strings.HasSuffix(urlHost, "."+allowedUrlDomain) {
-		return fmt.Errorf(`only urls belonging to domain %s are allowed`, allowedUrlDomain)
+	if domain != "" && !IsDomainOf(urlHost, domain) {
+		return fmt.Errorf(`only urls belonging to domain %s are allowed`, strings.ToLower(domain))
 	}
 
 	return nil

@@ -20,11 +20,13 @@ type Download struct {
 }
 
 // download performs one authenticated GET for a binary answer, with the same
-// retries on 429/503 as do. A non-2xx answer becomes an *APIError.
+// retries on 429/503 and the same new token on 401 as do. A non-2xx answer becomes an *APIError.
 func (c *Client) download(ctx context.Context, path string, query url.Values, headers map[string]string) (*Download, error) {
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
+
+	renewed := false
 
 	for attempt := 1; ; attempt++ {
 		jwt, err := c.token(ctx)
@@ -59,9 +61,14 @@ func (c *Client) download(ctx context.Context, path string, query url.Values, he
 			return nil, err
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized && !renewed && c.forgetToken(jwt) {
+			renewed = true
+			continue
+		}
+
 		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable
 		if retry && attempt < maxAttempts {
-			if err := c.wait(ctx, retryAfter(resp.Header.Get("Retry-After"), attempt)); err != nil {
+			if err := c.waitForRetry(ctx, resp, attempt); err != nil {
 				return nil, err
 			}
 

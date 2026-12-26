@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -110,32 +111,30 @@ func allowlistFrom(out map[string]json.RawMessage, key string) (*Allowlist, erro
 
 // WaitBackupAllowlistZoneReady polls the project's backup allowlist, starting
 // from the answer of the write, until zone_ready is true or null (the zone
-// never confirmed anything, nothing to wait for). Like WaitZoneReady the
-// timeout counts the pauses; it returns the last answer.
+// never confirmed anything, nothing to wait for). Like in WaitZoneReady the
+// timeout bounds the whole wait; it returns the last answer.
 func (c *Client) WaitBackupAllowlistZoneReady(ctx context.Context, projectID string, current *Allowlist, timeout time.Duration) (*Allowlist, error) {
-	var waited time.Duration
-	for i := 0; ; i++ {
-		if current.ZoneReady == nil || *current.ZoneReady {
-			return current, nil
+	asked := false
+
+	err := c.waitForZone(ctx, timeout, func(ctx context.Context) (bool, error) {
+		// The first look is at the answer of the write.
+		if asked {
+			next, err := c.GetBackupAllowlist(ctx, projectID)
+			if err != nil {
+				return false, err
+			}
+
+			current = next
 		}
 
-		if waited >= timeout {
-			return current, fmt.Errorf("%w: the storage zone has not applied revision %d of the backup allowlist after %s",
-				ErrZoneSyncTimeout, current.Revision, waited)
-		}
+		asked = true
 
-		pause := zoneReadyPauses[min(i, len(zoneReadyPauses)-1)]
-		if err := c.wait(ctx, pause); err != nil {
-			return current, err
-		}
-
-		waited += pause
-
-		next, err := c.GetBackupAllowlist(ctx, projectID)
-		if err != nil {
-			return current, err
-		}
-
-		current = next
+		return current.ZoneReady == nil || *current.ZoneReady, nil
+	})
+	if errors.Is(err, ErrZoneSyncTimeout) {
+		err = fmt.Errorf("%w: the storage zone has not applied revision %d of the backup allowlist after %s",
+			err, current.Revision, timeout)
 	}
+
+	return current, err
 }

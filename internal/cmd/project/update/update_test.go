@@ -1,10 +1,11 @@
 package update
 
 import (
+	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -14,7 +15,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testProjectId = uuid.NewString()
+var testProjectId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -118,6 +119,16 @@ func TestParseInput(t *testing.T) {
 				flagValues[nameFlag] = ""
 			}),
 			isValid: false,
+		},
+		{
+			description: "name of 100 characters with two bytes each",
+			flagValues: fixtureFlagValues(func(flagValues map[string]string) {
+				flagValues[nameFlag] = strings.Repeat("ü", 100)
+			}),
+			isValid: true,
+			expectedModel: fixtureInputModel(func(model *inputModel) {
+				model.Name = utils.Ptr(strings.Repeat("ü", 100))
+			}),
 		},
 		{
 			description: "name too long",

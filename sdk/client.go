@@ -52,9 +52,16 @@ type Client struct {
 	// exchange (WithTokenCache).
 	tokenCache TokenCache
 
+	// retryNotice, when set, is told about every wait before a retry
+	// (WithRetryNotice).
+	retryNotice func(status int, wait time.Duration)
+
 	mu       sync.Mutex
 	jwt      string
 	jwtUntil time.Time
+	// refused is the token the API answered 401 to last; tokenCache may still
+	// hold it.
+	refused string
 	// static marks a token handed in with WithAccessToken: it is never
 	// exchanged or refreshed.
 	static bool
@@ -142,6 +149,12 @@ func WithHTTPClient(h *http.Client) Option {
 // WithTokenCache keeps exchanged tokens in cache.
 func WithTokenCache(cache TokenCache) Option { return func(c *Client) { c.tokenCache = cache } }
 
+// WithRetryNotice calls notice before every wait for a retry on 429 or 503, with
+// the status the API answered. The waits add up to over a minute.
+func WithRetryNotice(notice func(status int, wait time.Duration)) Option {
+	return func(c *Client) { c.retryNotice = notice }
+}
+
 // WithZoneReadyTimeout bounds how long WaitZoneReady-style helpers wait by
 // default.
 func WithZoneReadyTimeout(d time.Duration) Option { return func(c *Client) { c.zoneReadyTimeout = d } }
@@ -169,6 +182,16 @@ func (c *Client) APIBase() string { return c.apiBase }
 
 // AccessToken returns a valid access token, exchanging the API key when needed.
 func (c *Client) AccessToken(ctx context.Context) (string, error) { return c.token(ctx) }
+
+// RenewAccessToken exchanges the API key again after the API answered 401 to
+// refused. The other requests of the client do this by themselves.
+func (c *Client) RenewAccessToken(ctx context.Context, refused string) (string, error) {
+	if !c.forgetToken(refused) {
+		return "", ErrNoCredentials
+	}
+
+	return c.token(ctx)
+}
 
 // APIError is a non-2xx answer with the API's machine-readable error code.
 // ClientIP is the address the API saw where it names one (api_ip_not_allowed);
@@ -215,6 +238,10 @@ func NewClient(apiBase, tokenURL, apiKey string) *Client {
 // ErrNoCredentials: the client has neither an API key nor an access token.
 var ErrNoCredentials = errors.New("no credentials: neither an API key nor an access token is configured")
 
+// ErrKeyRefused: the token endpoint answered that the API key is not valid. Any
+// other failure of the exchange (network, server error) says nothing about it.
+var ErrKeyRefused = errors.New("the API key was refused (revoked key? wrong environment?)")
+
 // IsCode reports whether err is an API answer with this error code.
 func IsCode(err error, code string) bool {
 	var apiErr *APIError
@@ -245,7 +272,7 @@ func (c *Client) token(ctx context.Context) (string, error) {
 	}
 
 	if c.tokenCache != nil {
-		if tok, until := c.tokenCache.Load(); tok != "" && time.Now().Before(until.Add(-time.Minute)) {
+		if tok, until := c.tokenCache.Load(); tok != "" && tok != c.refused && time.Now().Before(until.Add(-time.Minute)) {
 			c.jwt, c.jwtUntil = tok, until
 			return c.jwt, nil
 		}
@@ -283,7 +310,11 @@ func (c *Client) token(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		// Deliberately WITHOUT the response body: authentik error pages must
 		// not leak into logs alongside anything secret-adjacent.
-		return "", fmt.Errorf("token exchange failed: HTTP %d (revoked key? wrong environment?)", resp.StatusCode)
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+			return "", fmt.Errorf("token exchange failed: HTTP %d: %w", resp.StatusCode, ErrKeyRefused)
+		}
+
+		return "", fmt.Errorf("token exchange failed: HTTP %d", resp.StatusCode)
 	}
 
 	var tok struct {
@@ -305,6 +336,44 @@ func (c *Client) token(ctx context.Context) (string, error) {
 	}
 
 	return c.jwt, nil
+}
+
+// forgetToken makes the next request exchange the API key again. It reports false
+// when there is no key to do that with.
+func (c *Client) forgetToken(refused string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.static || c.apiKey == "" {
+		return false
+	}
+
+	c.refused = refused
+	if c.jwt == refused {
+		c.jwt = ""
+	}
+
+	return true
+}
+
+// waitForRetry pauses before the next attempt at a request the API answered with
+// a transient status.
+func (c *Client) waitForRetry(ctx context.Context, resp *http.Response, attempt int) error {
+	wait := retryAfter(resp.Header.Get("Retry-After"), attempt)
+	if c.retryNotice != nil {
+		c.retryNotice(resp.StatusCode, wait)
+	}
+
+	return c.wait(ctx, wait)
+}
+
+type finishRequestKey struct{}
+
+// FinishRequest returns a context that, once canceled, ends the client's pauses
+// and keeps it from sending another request, but lets the one under way finish.
+// It is for a request whose answer comes only once, such as a token's secret.
+func FinishRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, finishRequestKey{}, true)
 }
 
 // maxAttempts bounds the retries on 429 (rate limited) and 503 (API fail-closed
@@ -336,7 +405,9 @@ func retryAfter(header string, attempt int) time.Duration {
 // do performs one authenticated request. A non-2xx answer becomes an *APIError;
 // out (when non-nil) receives the decoded JSON body. 429/503 are retried up to
 // maxAttempts times, honoring Retry-After — a Terraform apply touching many
-// resources must not fail on the per-service-account budget (60/min).
+// resources must not fail on the per-service-account budget (60/min). A 401 is
+// answered once with a new token: the cached one can be refused while the key is
+// still valid.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	return c.doWithHeaders(ctx, method, path, nil, in, out)
 }
@@ -352,8 +423,9 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, headers
 	}
 
 	var (
-		resp *http.Response
-		raw  []byte
+		resp    *http.Response
+		raw     []byte
+		renewed bool
 	)
 	for attempt := 1; ; attempt++ {
 		jwt, err := c.token(ctx)
@@ -366,7 +438,17 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, headers
 			body = bytes.NewReader(payload)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, method, c.apiBase+path, body)
+		reqCtx := ctx
+
+		if ctx.Value(finishRequestKey{}) != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			reqCtx = context.WithoutCancel(ctx)
+		}
+
+		req, err := http.NewRequestWithContext(reqCtx, method, c.apiBase+path, body)
 		if err != nil {
 			return err
 		}
@@ -398,11 +480,16 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, headers
 			return err
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized && !renewed && c.forgetToken(jwt) {
+			renewed = true
+			continue
+		}
+
 		if (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) || attempt >= maxAttempts {
 			break
 		}
 
-		if err := c.wait(ctx, retryAfter(resp.Header.Get("Retry-After"), attempt)); err != nil {
+		if err := c.waitForRetry(ctx, resp, attempt); err != nil {
 			return err
 		}
 	}
@@ -493,7 +580,8 @@ type SepaMandate struct {
 // OrganizationDetail is the single read: the list item plus the mandate, nil
 // while the organization never granted one.
 type OrganizationDetail struct {
-	Organization
+	Organization `yaml:",inline"`
+
 	SepaMandate *SepaMandate `json:"sepa_mandate"`
 }
 
@@ -619,8 +707,16 @@ func (c *Client) UpdateProject(ctx context.Context, id string, in map[string]any
 	return out.Project, nil
 }
 
-func (c *Client) CloseProject(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodPost, "/projects/"+url.PathEscape(id)+"/close", nil, nil)
+// CloseProject closes the project and returns it in its new state.
+func (c *Client) CloseProject(ctx context.Context, id string) (*Project, error) {
+	var out struct {
+		Project *Project `json:"project"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/projects/"+url.PathEscape(id)+"/close", nil, &out); err != nil {
+		return nil, err
+	}
+
+	return out.Project, nil
 }
 
 func (c *Client) ListTokens(ctx context.Context, projectID string) ([]TokenMeta, error) {
@@ -669,42 +765,56 @@ var zoneReadyPauses = []time.Duration{250 * time.Millisecond, 500 * time.Millise
 
 // WaitZoneReady polls the project's token list until the token reports
 // zone_ready true, or null (its zone does not confirm tokens, nothing to wait
-// for). The timeout counts the pauses, so a run is reproducible; it returns how
-// long it paused. A token missing from the list is an error, not a wait.
+// for). The timeout bounds the whole wait, requests included; it returns how long
+// it took. A token missing from the list is an error, not a wait.
 func (c *Client) WaitZoneReady(ctx context.Context, projectID, tokenID string, timeout time.Duration) (time.Duration, error) {
-	var waited time.Duration
-	for i := 0; ; i++ {
+	start := time.Now()
+
+	err := c.waitForZone(ctx, timeout, func(ctx context.Context) (bool, error) {
 		tokens, err := c.ListTokens(ctx, projectID)
 		if err != nil {
-			return waited, err
+			return false, err
 		}
 
-		var found *TokenMeta
-		for k := range tokens {
-			if tokens[k].ID == tokenID {
-				found = &tokens[k]
-				break
+		for i := range tokens {
+			if tokens[i].ID == tokenID {
+				return tokens[i].ZoneReady == nil || *tokens[i].ZoneReady, nil
 			}
 		}
 
-		if found == nil {
-			return waited, fmt.Errorf("token %s is missing from the token list of project %s", tokenID, projectID)
+		return false, fmt.Errorf("token %s is missing from the token list of project %s", tokenID, projectID)
+	})
+	if errors.Is(err, ErrZoneSyncTimeout) {
+		err = fmt.Errorf("%w: the zone has not confirmed token %s after %s", err, tokenID, timeout)
+	}
+
+	return time.Since(start), err
+}
+
+// waitForZone calls ready until it reports true or an error, with the pauses of
+// zoneReadyPauses. When the timeout ends it, also in the middle of a request or of
+// the client's own retries, the error is ErrZoneSyncTimeout.
+func (c *Client) waitForZone(ctx context.Context, timeout time.Duration, ready func(context.Context) (bool, error)) error {
+	limited, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for i := 0; ; i++ {
+		done, err := ready(limited)
+		if err == nil && done {
+			return nil
 		}
 
-		if found.ZoneReady == nil || *found.ZoneReady {
-			return waited, nil
+		if err == nil {
+			err = c.wait(limited, zoneReadyPauses[min(i, len(zoneReadyPauses)-1)])
 		}
 
-		if waited >= timeout {
-			return waited, fmt.Errorf("%w: the zone has not confirmed token %s after %s", ErrZoneSyncTimeout, tokenID, waited)
-		}
+		if err != nil {
+			if limited.Err() != nil && ctx.Err() == nil {
+				return ErrZoneSyncTimeout
+			}
 
-		pause := zoneReadyPauses[min(i, len(zoneReadyPauses)-1)]
-		if err := c.wait(ctx, pause); err != nil {
-			return waited, err
+			return err
 		}
-
-		waited += pause
 	}
 }
 

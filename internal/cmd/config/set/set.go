@@ -2,6 +2,8 @@ package set
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
 
@@ -15,6 +17,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/utils"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -33,8 +36,9 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set",
 		Short: "Sets CLI configuration options",
-		Long: fmt.Sprintf("%s\n%s\n%s\n%s",
+		Long: fmt.Sprintf("%s\n%s\n%s\n%s\n%s",
 			"Sets CLI configuration options.",
+			"Every flag given to this command is saved in the active profile, --assume-yes included. Values from environment variables are not.",
 			"All of the configuration options can be set using an environment variable, which takes precedence over what is configured using this command.",
 			`The environment variable is the name of the flag, with underscores ("_") instead of dashes ("-") and the "LIONBACKUP_" prefix.`,
 			"Example: to set the project ID you can set the environment variable LIONBACKUP_PROJECT_ID.",
@@ -58,9 +62,23 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				params.Printer.Debug(print.DebugLevel, "project ID set to %q", viper.GetString(config.ProjectIdKey))
 			}
 
-			err = config.Write()
+			settings := settingsFromFlags(cmd)
+			if len(settings) == 0 {
+				return nil
+			}
+
+			err = config.Update(settings, nil)
 			if err != nil {
 				return fmt.Errorf("write config to file: %w", err)
+			}
+
+			if settings[config.AssumeYesKey] == true {
+				profile, err := config.GetProfile()
+				if err != nil {
+					return fmt.Errorf("get profile: %w", err)
+				}
+
+				params.Printer.Warn("From now on, no command asks for confirmation in the profile %q. To undo this, run:\n  $ lionbackup-cli config unset --assume-yes\n", profile)
 			}
 
 			return nil
@@ -110,6 +128,21 @@ func configureFlags(cmd *cobra.Command) {
 	cobra.CheckErr(err)
 	err = viper.BindPFlag(config.TokenCustomEndpointKey, cmd.Flags().Lookup(tokenCustomEndpointFlag))
 	cobra.CheckErr(err)
+}
+
+// settingsFromFlags returns the configuration options given as flags, by their
+// key in the config file.
+func settingsFromFlags(cmd *cobra.Command) map[string]any {
+	settings := map[string]any{}
+
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		key := strings.ReplaceAll(f.Name, "-", "_")
+		if slices.Contains(config.ConfigKeys, key) {
+			settings[key] = viper.Get(key)
+		}
+	})
+
+	return settings
 }
 
 func parseInput(p *print.Printer, cmd *cobra.Command, _ []string) (*inputModel, error) {

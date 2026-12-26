@@ -17,8 +17,10 @@ const (
 	// OrganizationIdUsage is the help text of OrganizationIdFlag.
 	OrganizationIdUsage = "ID of the partner organization"
 
-	// downloadFileMode: documents and packages are not secret.
-	downloadFileMode = 0o644
+	// PublicFileMode is for documents and packages without a secret in them.
+	PublicFileMode fs.FileMode = 0o644
+	// SecretFileMode is for a package that carries an installation code.
+	SecretFileMode fs.FileMode = 0o600
 )
 
 // SafeFilename returns the base name of a file name the API suggested, or
@@ -68,13 +70,13 @@ func existsError(path string) error {
 
 // WriteDownload writes body to path. Without force, an existing file is left
 // alone and an error returned.
-func WriteDownload(path string, body []byte, force bool) (err error) {
+func WriteDownload(path string, body []byte, force bool, mode fs.FileMode) (err error) {
 	flag := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if force {
 		flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 	}
 
-	f, err := os.OpenFile(path, flag, downloadFileMode) //nolint:gosec // the path is the caller's choice
+	f, err := os.OpenFile(path, flag, mode) //nolint:gosec // the path is the caller's choice
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return existsError(path)
@@ -89,6 +91,14 @@ func WriteDownload(path string, body []byte, force bool) (err error) {
 			err = fmt.Errorf("close %q: %w", path, closeErr)
 		}
 	}()
+
+	// The mode above is only for a new file; an overwritten one keeps its own.
+	if force && mode == SecretFileMode {
+		err = f.Chmod(mode)
+		if err != nil {
+			return fmt.Errorf("restrict the permissions of %q: %w", path, err)
+		}
+	}
 
 	_, err = f.Write(body)
 	if err != nil {

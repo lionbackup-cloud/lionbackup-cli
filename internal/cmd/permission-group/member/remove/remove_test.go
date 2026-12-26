@@ -2,16 +2,15 @@ package remove
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testutils"
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testGroupId        = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testGroupId        = uuid.New().String()
 )
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {

@@ -3,9 +3,9 @@ package update
 import (
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -17,7 +17,7 @@ import (
 
 const testWebhook = "https://hooks.example.com/lionbackup"
 
-var testOrganizationId = uuid.NewString()
+var testOrganizationId = uuid.New().String()
 
 func baseModel(mods ...func(model *inputModel)) *inputModel {
 	model := &inputModel{

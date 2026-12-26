@@ -63,14 +63,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 
 			params.Printer.Info("Successfully set active profile to %q\n", model.Profile)
 
-			flow, err := auth.GetAuthFlow()
-			if err != nil {
-				params.Printer.Debug(print.WarningLevel, "both keyring and text file storage failed to find a valid authentication flow for the active profile")
-				params.Printer.Warn("The active profile %q is not authenticated, please authenticate using the 'lionbackup-cli auth activate-service-account' command.\n", model.Profile)
-				return nil
-			}
-
-			params.Printer.Debug(print.DebugLevel, "found valid authentication flow for active profile: %s", flow)
+			auth.WarnIfNotActivated(params.Printer, fmt.Sprintf("active profile %q", model.Profile))
 
 			return nil
 		},

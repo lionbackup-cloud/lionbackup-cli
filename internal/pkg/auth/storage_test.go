@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -1178,7 +1177,6 @@ func TestSetAuthFieldWithProfile(t *testing.T) {
 		key               authFieldKey
 		value             string
 		wantErr           bool
-		errContains       string
 		verifyInKeyring   bool
 		verifyInFile      bool
 	}{
@@ -1191,12 +1189,12 @@ func TestSetAuthFieldWithProfile(t *testing.T) {
 			verifyInKeyring:   true,
 		},
 		{
-			description:      "keyring write succeeds but fallback file cleanup fails",
+			description:      "keyring write succeeds and removes a damaged fallback file",
 			setupCorruptFile: true,
 			key:              "test-corrupt-file-key",
 			value:            "value",
-			wantErr:          true,
-			errContains:      "saved to keyring, but failed to clean up legacy fallback file",
+			wantErr:          false,
+			verifyInKeyring:  true,
 		},
 		{
 			description:    "keyring write fails (dbus unavailable) and cleanup is safely ignored",
@@ -1251,10 +1249,6 @@ func TestSetAuthFieldWithProfile(t *testing.T) {
 			err = setAuthFieldWithProfile(profile, tt.key, tt.value)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("setAuthFieldWithProfile() error = %v, wantErr %v", err, tt.wantErr)
-			}
-
-			if tt.errContains != "" && !strings.Contains(err.Error(), tt.errContains) {
-				t.Errorf("expected error containing %q, got: %v", tt.errContains, err)
 			}
 
 			if tt.verifyInKeyring {

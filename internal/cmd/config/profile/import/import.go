@@ -1,7 +1,12 @@
 package importProfile
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/args"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
@@ -11,6 +16,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/utils"
 )
 
 const (
@@ -30,7 +36,10 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import",
 		Short: "Imports a CLI configuration profile",
-		Long:  "Imports a CLI configuration profile.",
+		Long: fmt.Sprintf("%s\n%s",
+			"Imports a CLI configuration profile.",
+			"Custom endpoints in it must belong to the default domain or to the allowed URL domain of the active profile, because they receive your credentials.",
+		),
 		Example: examples.Build(
 			examples.NewExample(
 				`Import a config with name "PROFILE_NAME" from file "./config.json"`,
@@ -96,7 +105,61 @@ func parseInput(p *print.Printer, cmd *cobra.Command, _ []string) (*inputModel, 
 		}
 	}
 
+	err := checkEndpoints(model.Config)
+	if err != nil {
+		return nil, &errors.FlagValidationError{
+			Flag:    configFlag,
+			Details: err.Error(),
+		}
+	}
+
 	p.DebugInputModel(model)
 
 	return model, nil
+}
+
+// checkEndpoints refuses a profile that would send the credentials to a host that
+// neither the current configuration nor the default one allows. The file cannot
+// widen that itself through its own allowed_url_domain.
+func checkEndpoints(content string) error {
+	settings := map[string]any{}
+
+	err := json.Unmarshal([]byte(content), &settings)
+	if err != nil {
+		return fmt.Errorf("parse the configuration: %w", err)
+	}
+
+	allowed := viper.GetString(config.AllowedUrlDomainKey)
+
+	for key, value := range settings {
+		// viper ignores the case of a key.
+		key = strings.ToLower(key)
+
+		if value == nil {
+			continue
+		}
+
+		text := fmt.Sprint(value)
+
+		switch key {
+		case config.AllowedUrlDomainKey:
+			if allowed == "" || text != "" && (utils.IsDomainOf(text, allowed) || utils.IsDomainOf(text, config.AllowedUrlDomainDefault)) {
+				continue
+			}
+
+			return fmt.Errorf("it sets %s to %q, but this CLI allows %q. If you trust the file, allow its domain first: lionbackup-cli config set --allowed-url-domain %q",
+				key, text, allowed, text)
+		case config.APICustomEndpointKey, config.TokenCustomEndpointKey:
+			if text == "" || utils.ValidateURLOfDomain(text, config.AllowedUrlDomainDefault) == nil {
+				continue
+			}
+
+			err := utils.ValidateURLOfDomain(text, allowed)
+			if err != nil {
+				return fmt.Errorf("%s %q is refused: %w", key, text, err)
+			}
+		}
+	}
+
+	return nil
 }

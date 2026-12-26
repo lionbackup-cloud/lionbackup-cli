@@ -2,16 +2,15 @@ package delete
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testutils"
 )
 
 var (
-	testProjectId = uuid.NewString()
-	testTokenId   = uuid.NewString()
+	testProjectId = uuid.New().String()
+	testTokenId   = uuid.New().String()
 )
 
 func TestParseInput(t *testing.T) {

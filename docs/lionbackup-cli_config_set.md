@@ -5,6 +5,7 @@ Sets CLI configuration options
 ### Synopsis
 
 Sets CLI configuration options.
+Every flag given to this command is saved in the active profile, --assume-yes included. Values from environment variables are not.
 All of the configuration options can be set using an environment variable, which takes precedence over what is configured using this command.
 The environment variable is the name of the flag, with underscores ("_") instead of dashes ("-") and the "LIONBACKUP_" prefix.
 Example: to set the project ID you can set the environment variable LIONBACKUP_PROJECT_ID.

@@ -19,7 +19,7 @@ var (
 	testErrorMessage = "test error message"
 	errStringErrTest = errors.New(testErrorMessage)
 	errAPI404        = &sdk.APIError{Status: 404, Code: "not_found"}
-	errAPI500        = &sdk.APIError{Status: 500, Code: "internal_error"}
+	errAPI500        = &sdk.APIError{Status: 500, Code: "some_new_code"}
 	errAPIIPBlocked  = &sdk.APIError{Status: 403, Code: "api_ip_not_allowed", ClientIP: "203.0.113.7"}
 	errAPIIndex      = &sdk.APIError{Status: 422, Code: "invalid_entry", Index: new(2)}
 )
@@ -523,7 +523,7 @@ func TestRequestFailedError(t *testing.T) {
 			args: args{
 				err: errAPI500,
 			},
-			want: "request failed (500): internal_error",
+			want: "request failed (500): some_new_code",
 		},
 		{
 			name: "API allowlist names the client address",

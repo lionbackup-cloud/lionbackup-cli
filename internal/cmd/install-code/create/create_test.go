@@ -2,9 +2,9 @@ package create
 
 import (
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -14,7 +14,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testProjectId = uuid.NewString()
+var testProjectId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -176,7 +176,7 @@ func TestBuildPayload(t *testing.T) {
 
 func TestOutputResult(t *testing.T) {
 	resp := &sdk.InstallCode{
-		ID:              uuid.NewString(),
+		ID:              uuid.New().String(),
 		Code:            "ABCD-EFGH-IJKL-MNOP",
 		OperatingSystem: "Windows",
 		ValidDays:       1,

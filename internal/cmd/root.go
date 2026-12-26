@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/cmd/auth"
@@ -42,8 +44,19 @@ func NewRootCmd(params *types.CmdParams) *cobra.Command {
 			p.Verbosity = print.Level(globalFlags.Verbosity)
 			p.AssumeYes = globalFlags.AssumeYes
 
-			argsString := print.BuildDebugStrFromSlice(params.Args)
-			p.Debug(print.DebugLevel, "arguments: %s", argsString)
+			err := globalflags.Validate()
+			if err != nil {
+				if !worksWithInvalidSettings(cmd) {
+					return err
+				}
+
+				// Not Warn: it prints nothing while the verbosity is the invalid setting.
+				p.Noticef("%s %v\n", print.YellowBold("Warning:"), err)
+			}
+
+			// Not the arguments themselves: some flags take a code or a URL with
+			// a token in it. The commands print what they parsed, with those hidden.
+			p.Debug(print.DebugLevel, "command: %s, flags: %s", cmd.CommandPath(), print.BuildDebugStrFromSlice(setFlags(cmd)))
 
 			configFilePath := viper.ConfigFileUsed()
 			p.Debug(print.DebugLevel, "configuration is persisted and read from: %s", configFilePath)
@@ -118,6 +131,27 @@ func NewRootCmd(params *types.CmdParams) *cobra.Command {
 	beautifyUsageTemplate(cmd)
 
 	return cmd
+}
+
+// worksWithInvalidSettings names the commands whose result does not depend on the
+// output format and verbosity, or that repair them: the help, the version, the
+// shell completion (a shell starts it by itself), "config" and the logout.
+func worksWithInvalidSettings(cmd *cobra.Command) bool {
+	path := strings.Fields(cmd.CommandPath())[1:]
+	if len(path) == 0 || slices.Equal(path, []string{"auth", "logout"}) {
+		return true
+	}
+
+	return slices.Contains([]string{"config", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd}, path[0])
+}
+
+// setFlags lists the names of the flags given on the command line.
+func setFlags(cmd *cobra.Command) []string {
+	var names []string
+
+	cmd.Flags().Visit(func(f *pflag.Flag) { names = append(names, "--"+f.Name) })
+
+	return names
 }
 
 func beautifyUsageTemplate(cmd *cobra.Command) {

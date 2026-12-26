@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testparams"
@@ -38,6 +41,11 @@ func TestValidateProfile(t *testing.T) {
 		{
 			description: "valid with letters, numbers, and ending with hyphen",
 			profile:     "my-profile123-",
+			isValid:     true,
+		},
+		{
+			description: "valid with one letter",
+			profile:     "a",
 			isValid:     true,
 		},
 		{
@@ -211,7 +219,7 @@ func TestExportProfile(t *testing.T) {
 	testConfigFolderPath := filepath.Join(testDir, "config")
 	initConfig(testConfigFolderPath)
 
-	err = Write()
+	err = Update(map[string]any{ProjectIdKey: "xxx"}, nil)
 	if err != nil {
 		t.Fatalf("could not write profile, %v", err)
 	}
@@ -280,5 +288,101 @@ func TestExportProfile(t *testing.T) {
 				t.Fatalf("export should be invalid but got no error\n")
 			}
 		})
+	}
+}
+
+// setupProfiles starts in a configuration folder of its own with two profiles,
+// neither of them active.
+func setupProfiles(t *testing.T) *print.Printer {
+	t.Helper()
+	t.Setenv(ProfileEnvVar, "")
+
+	beforeDefault, beforeFolder, beforeFile := defaultConfigFolderPath, configFolderPath, profileFilePath
+
+	t.Cleanup(func() {
+		viper.Reset()
+
+		defaultConfigFolderPath, configFolderPath, profileFilePath = beforeDefault, beforeFolder, beforeFile
+	})
+
+	viper.Reset()
+	initConfig(t.TempDir())
+
+	p := testparams.NewTestParams().Printer
+
+	for _, name := range []string{"first", "second"} {
+		if err := CreateProfile(p, name, false, false, true); err != nil {
+			t.Fatalf("create profile %q: %v", name, err)
+		}
+	}
+
+	return p
+}
+
+func TestDeleteProfileKeepsTheSavedSelection(t *testing.T) {
+	tests := []struct {
+		description string
+		saved       string
+		env         string
+		deleted     string
+		wantActive  string
+	}{
+		{description: "the selected profile", saved: "first", deleted: "first", wantActive: DefaultProfileName},
+		{description: "another profile", saved: "first", deleted: "second", wantActive: "first"},
+		{description: "the one from the environment, another one saved", saved: "first", env: "second", deleted: "second", wantActive: "first"},
+		{description: "the saved one, another one from the environment", saved: "first", env: "second", deleted: "first", wantActive: DefaultProfileName},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			p := setupProfiles(t)
+
+			if err := SetProfile(p, tt.saved); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Setenv(ProfileEnvVar, tt.env)
+
+			if err := DeleteProfile(p, tt.deleted); err != nil {
+				t.Fatal(err)
+			}
+
+			// The next run, without the variable.
+			t.Setenv(ProfileEnvVar, "")
+
+			configured, active, _, err := GetConfiguredProfile()
+			if err != nil || active != tt.wantActive || configured != active {
+				t.Errorf("configured %q, active %q (%v), want %q", configured, active, err, tt.wantActive)
+			}
+		})
+	}
+}
+
+func TestEmptyProfileVariableCountsAsNotSet(t *testing.T) {
+	p := setupProfiles(t)
+
+	if err := SetProfile(p, "first"); err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := GetProfile()
+	if err != nil || profile != "first" {
+		t.Errorf("got %q, %v, want the saved profile", profile, err)
+	}
+}
+
+func TestExportProfileWithoutSettings(t *testing.T) {
+	p := setupProfiles(t)
+
+	viper.Set(ProjectIdKey, "of-the-active-profile")
+
+	path := filepath.Join(t.TempDir(), "export.json")
+	if err := ExportProfile(p, "first", path); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(raw)) != "{}" {
+		t.Errorf("got %s (%v), want an empty object", raw, err)
 	}
 }

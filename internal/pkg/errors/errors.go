@@ -31,6 +31,18 @@ Activate a service account key from the portal (Developer) by running:
 
 or set the environment variable [LIONBACKUP_API_KEY] to the key.`
 
+	KEYRING_UNAVAILABLE = `no stored credentials were found, and the system keyring cannot be read: %v
+
+If your service account key is stored there, unlock the keyring and try again.
+Otherwise activate a service account key from the portal (Developer) by running:
+  $ lionbackup-cli auth activate-service-account --api-key -
+
+or set the environment variable [LIONBACKUP_API_KEY] to the key.`
+
+	KEYRING_CLEANUP = `the system keyring cannot be reached: %v
+
+If the service account key was stored there, it still is. Unlock the keyring and log out again, or revoke the key in the portal (Developer).`
+
 	FAILED_SERVICE_ACCOUNT_ACTIVATION = `could not setup authentication based on the provided service account credentials. 
 Please double check if they are correctly configured.
 
@@ -108,6 +120,33 @@ type AuthError struct{}
 func (e *AuthError) Error() string {
 	return FAILED_AUTH
 }
+
+// KeyringUnavailableError: whether credentials are stored cannot be told, e.g.
+// because the keyring is locked.
+type KeyringUnavailableError struct {
+	Err error
+}
+
+func (e *KeyringUnavailableError) Error() string {
+	return fmt.Sprintf(KEYRING_UNAVAILABLE, e.Err)
+}
+
+func (e *KeyringUnavailableError) Unwrap() error { return e.Err }
+
+// KeyringCleanupError: the credentials in the fallback file are gone, those in
+// the keyring could not be removed.
+type KeyringCleanupError struct {
+	Err error
+	// RemovedFromFile: the key was in the fallback file, so the keyring holds at
+	// most an older one.
+	RemovedFromFile bool
+}
+
+func (e *KeyringCleanupError) Error() string {
+	return fmt.Sprintf(KEYRING_CLEANUP, e.Err)
+}
+
+func (e *KeyringCleanupError) Unwrap() error { return e.Err }
 
 type ActivateServiceAccountError struct{}
 

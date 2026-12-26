@@ -6,10 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 )
 
 type testGlobalFlags struct {
@@ -33,8 +34,8 @@ const (
 )
 
 var (
-	testInstanceId = uuid.NewString()
-	testProjectId  = uuid.NewString()
+	testInstanceId = uuid.New().String()
+	testProjectId  = uuid.New().String()
 )
 
 func fixtureInputModel(mods ...func(model *testInputModel)) *testInputModel {
@@ -662,5 +663,55 @@ func TestIsEmpty(t *testing.T) {
 				t.Fatalf("expected: %t, actual: %t", tt.expected, actual)
 			}
 		})
+	}
+}
+
+func TestDebugHidesSecretFieldsInEverySpelling(t *testing.T) {
+	const secret = "s3cr3t"
+
+	for _, key := range []string{"webhook_url", "WebhookURL", "webhook-url", "code", "Code", "link", "download_url", "DownloadURL", "api_key", "APIKey", "webhook_secret"} {
+		got := BuildDebugStrFromMap(map[string]any{"outer": map[string]any{key: secret}})
+		if strings.Contains(got, secret) || !strings.Contains(got, HiddenDebugValue) {
+			t.Errorf("key %s: got %s", key, got)
+		}
+	}
+
+	for _, key := range []string{"code_hint", "CodeId", "link_id", "contact_url", "country_code"} {
+		got := BuildDebugStrFromMap(map[string]any{key: "shown"})
+		if !strings.Contains(got, "shown") {
+			t.Errorf("key %s is hidden: %s", key, got)
+		}
+	}
+}
+
+type fakeTransport struct{ body string }
+
+func (f fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", Request: req,
+		Header: http.Header{"Content-Type": {"application/json"}},
+		Body:   io.NopCloser(strings.NewReader(f.body)),
+	}, nil
+}
+
+func TestDebugKeepsPercentSigns(t *testing.T) {
+	errOut := &bytes.Buffer{}
+	p := NewPrinter(&bytes.Buffer{}, &bytes.Buffer{}, errOut)
+	p.Verbosity = DebugLevel
+
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.test/x?name=100%25", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := RequestResponseCapturer(p)(fakeTransport{body: `{"name": "100% done, %s"}`}).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if got := errOut.String(); strings.Contains(got, "%!") || !strings.Contains(got, "100% done, %s") {
+		t.Errorf("garbled debug output: %s", got)
 	}
 }

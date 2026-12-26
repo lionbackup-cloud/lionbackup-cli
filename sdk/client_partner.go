@@ -110,14 +110,16 @@ type PartnerLink struct {
 
 // PartnerCustomer is a link as its partner sees it. No amounts.
 type PartnerCustomer struct {
-	PartnerLink
+	PartnerLink `yaml:",inline"`
+
 	CustomerOrgID string `json:"customer_org_id"`
 	CustomerName  string `json:"customer_name"`
 }
 
 // OrganizationPartner is a customer's open link and how to reach the partner.
 type OrganizationPartner struct {
-	PartnerLink
+	PartnerLink `yaml:",inline"`
+
 	PartnerOrgID string  `json:"partner_org_id"`
 	PartnerName  string  `json:"partner_name"`
 	ContactPhone *string `json:"contact_phone"`

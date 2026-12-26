@@ -14,12 +14,19 @@ import (
 
 var defaultHTTPHeaders = []string{"Accept", "Content-Type", "Content-Length", "User-Agent", "Date", "Referrer-Policy", "Traceparent"}
 
-// sensitiveDebugKeys are JSON fields whose values are never printed at debug level, at any depth: the secret of a
+// sensitiveDebugKeys are fields whose values are never printed at debug level, at any depth: the secret of a
 // new token, the code and download link of an install code (the link carries the code), the partner's webhook
-// secret and URL (webhook URLs often carry a token), invitation codes and access tokens.
-var sensitiveDebugKeys = []string{"secret", "webhook_secret", "webhook_url", "code", "download_url", "access_token", "api_key", "password"}
+// secret and URL (webhook URLs often carry a token), the code and link of an invitation and access tokens.
+// They are written as normalizeDebugKey returns them, so webhook_url of the API and WebhookURL of an input model
+// are the same key.
+var sensitiveDebugKeys = []string{"secret", "webhooksecret", "webhookurl", "code", "link", "downloadurl", "accesstoken", "apikey", "password"}
 
-const hiddenDebugValue = "<hidden>"
+// HiddenDebugValue stands for a value that is not printed at debug level.
+const HiddenDebugValue = "<hidden>"
+
+func normalizeDebugKey(key string) string {
+	return strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
+}
 
 // buildDebugStrFromInputModel converts an input model to a user-friendly string representation.
 // This function converts the input model to a map, removes empty values, and generates a string representation of the map.
@@ -63,8 +70,8 @@ func BuildDebugStrFromMap(inputMap map[string]any) string {
 			continue
 		}
 
-		if slices.Contains(sensitiveDebugKeys, strings.ToLower(key)) {
-			keyValues = append(keyValues, fmt.Sprintf("%s: %s", key, hiddenDebugValue))
+		if slices.Contains(sensitiveDebugKeys, normalizeDebugKey(key)) {
+			keyValues = append(keyValues, fmt.Sprintf("%s: %s", key, HiddenDebugValue))
 			continue
 		}
 
@@ -279,7 +286,7 @@ func (rt roundTripperWithCapture) RoundTrip(req *http.Request) (*http.Response, 
 		}
 
 		for _, line := range reqStr {
-			rt.p.Debug(DebugLevel, line)
+			rt.p.Debug(DebugLevel, "%s", line)
 		}
 	}
 
@@ -300,7 +307,7 @@ func (rt roundTripperWithCapture) RoundTrip(req *http.Request) (*http.Response, 
 	}
 
 	for _, line := range respStrSlice {
-		rt.p.Debug(DebugLevel, line)
+		rt.p.Debug(DebugLevel, "%s", line)
 	}
 
 	return resp, nil

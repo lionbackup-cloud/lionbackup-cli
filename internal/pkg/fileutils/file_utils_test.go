@@ -1,8 +1,11 @@
 package fileutils
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -178,5 +181,68 @@ func TestCopyFile(t *testing.T) {
 				t.Fatalf("failed cleaning test data")
 			}
 		})
+	}
+}
+
+func TestWriteFileAtomic(t *testing.T) {
+	const path = "config.json"
+
+	tests := []struct {
+		description string
+		readOnlyDir bool
+		readOnly    bool
+		wantErr     bool
+	}{
+		{description: "folder is writable"},
+		{description: "file in a read-only folder is written in place", readOnlyDir: true},
+		{description: "nothing is writable", readOnlyDir: true, readOnly: true, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			if tt.readOnlyDir && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("permissions do not apply")
+			}
+
+			dir := t.TempDir()
+			file := filepath.Join(dir, path)
+
+			if err := os.WriteFile(file, []byte("old and longer"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.readOnly {
+				_ = os.Chmod(file, 0o400)
+			}
+
+			if tt.readOnlyDir {
+				_ = os.Chmod(dir, 0o500) //nolint:gosec // the case under test
+
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // see above
+			}
+
+			err := WriteFileAtomic(file, []byte("new"), 0o600)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("WriteFileAtomic() error = %v, wantErr %v", err, tt.wantErr)
+			}
+
+			want := "new"
+			if tt.wantErr {
+				want = "old and longer"
+			}
+
+			if got, err := os.ReadFile(file); err != nil || string(got) != want {
+				t.Errorf("got %q (%v), want %q", got, err, want)
+			}
+
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Errorf("files in the folder: %v (%v)", entries, err)
+			}
+		})
+	}
+
+	// Writing in place would destroy the old content here.
+	if cannotReplace(fmt.Errorf("write: %w", syscall.ENOSPC)) {
+		t.Error("a full disk must not lead to writing in place")
 	}
 }

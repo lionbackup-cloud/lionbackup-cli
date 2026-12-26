@@ -2,9 +2,9 @@ package update
 
 import (
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testGroupId        = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testGroupId        = uuid.New().String()
 )
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {

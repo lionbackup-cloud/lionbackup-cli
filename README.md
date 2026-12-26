@@ -39,8 +39,8 @@ Globale Flags: `--project-id`, `-o/--output-format` (`pretty`, `json`, `yaml`,
 `none`), `-y/--assume-yes` (Rückfragen überspringen), `--async` (nicht auf die
 Speicherzone warten) und `--verbosity` (`debug`, `info`, `warning`, `error`).
 Bei `debug` werden Anfragen und Antworten protokolliert; Token-Secrets,
-Installationscodes, Download-Links und Webhook-Daten erscheinen dabei nur als
-`<hidden>`.
+Installations- und Einladungscodes, ihre Links, Webhook-Daten sowie Header und
+Daten von `curl` erscheinen dabei nur als `<hidden>`.
 
 ## Installation
 
@@ -118,6 +118,11 @@ Profilordner unter `~/.config/lionbackup-cli/` und warnt dabei. In CI und
 Skripten reicht die Umgebungsvariable `LIONBACKUP_API_KEY`, ohne Anmeldung
 vorab. Das daraus geholte Access-Token gilt 15 Minuten und wird bei Bedarf neu
 geholt.
+
+Eigene Endpunkte (`api_custom_endpoint`, `token_custom_endpoint`) bekommen den
+Key oder das Token. Sie müssen deshalb `https` verwenden und zur erlaubten Domain
+gehören (`allowed_url_domain`, Vorgabe `lionbackup.cloud`), egal ob sie aus
+`config set`, einem importierten Profil oder einer Umgebungsvariable stammen.
 
 Eine Anmeldung im Browser mit dem eigenen Benutzerkonto gibt es noch nicht
 (Phase 2 im Konzept).

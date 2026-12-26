@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/spf13/viper"
-
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/errors"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/fileutils"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -76,11 +74,12 @@ func GetConfiguredProfile() (configuredProfile, activeProfile, configurationMeth
 	return profile, profile, configMethod, nil
 }
 
-// GetProfileFromEnv returns the profile from the environment variable.
-// If the environment variable is not set, it returns an empty string.
-// If the profile is not valid, it returns an error.
+// GetProfileFromEnv returns the profile from the environment variable and whether it names one.
+// An empty variable counts as not set, as for every other setting.
 func GetProfileFromEnv() (string, bool) {
-	return os.LookupEnv(ProfileEnvVar)
+	profile := os.Getenv(ProfileEnvVar)
+
+	return profile, profile != ""
 }
 
 // CreateProfile creates a new profile.
@@ -247,7 +246,7 @@ func UnsetProfile(p *print.Printer) error {
 // It can't start with a "-".
 // If the profile is invalid, it returns an error.
 func ValidateProfile(profile string) error {
-	match, err := regexp.MatchString("^[a-z0-9][a-z0-9-]+$", profile)
+	match, err := regexp.MatchString("^[a-z0-9][a-z0-9-]*$", profile)
 	if err != nil {
 		return fmt.Errorf("match string regex: %w", err)
 	}
@@ -317,7 +316,7 @@ func ListProfiles() ([]string, error) {
 
 // DeleteProfile deletes a profile.
 // If the profile does not exist or is the default profile, it returns an error.
-// If the profile is the active profile, it sets the active profile to the default profile.
+// If the profile is the one selected with SetProfile, it sets the active profile to the default profile.
 func DeleteProfile(p *print.Printer, profile string) error {
 	err := ValidateProfile(profile)
 	if err != nil {
@@ -329,9 +328,11 @@ func DeleteProfile(p *print.Printer, profile string) error {
 		return &errors.DeleteDefaultProfile{DefaultProfile: DefaultProfileName}
 	}
 
-	activeProfile, err := GetProfile()
+	// The saved selection, not GetProfile: the environment variable can name
+	// another profile for this one run.
+	savedProfile, _, err := fileutils.ReadFileIfExists(profileFilePath)
 	if err != nil {
-		return fmt.Errorf("get active profile: %w", err)
+		return fmt.Errorf("read profile from file: %w", err)
 	}
 
 	profileExists, err := ProfileExists(profile)
@@ -348,7 +349,7 @@ func DeleteProfile(p *print.Printer, profile string) error {
 		return fmt.Errorf("remove profile folder: %w", err)
 	}
 
-	if activeProfile == profile {
+	if savedProfile == profile {
 		err = UnsetProfile(p)
 		if err != nil {
 			return fmt.Errorf("unset profile: %w", err)
@@ -464,8 +465,8 @@ func ExportProfile(p *print.Printer, profile, exportPath string) error {
 
 	_, err = os.Stat(configFile)
 	if os.IsNotExist(err) {
-		// viper.SafeWriteConfigAs would not overwrite the target, so we use WriteConfigAs for the same behavior as CopyFile
-		err = viper.WriteConfigAs(exportPath)
+		// Nothing was ever set in this profile. viper knows only the settings of the active one.
+		err = fileutils.WriteToFile(exportPath, "{}\n")
 	} else {
 		err = fileutils.CopyFile(configFile, exportPath)
 	}

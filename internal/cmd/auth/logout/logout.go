@@ -1,12 +1,14 @@
 package logout
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/args"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/auth"
+	cliErr "git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/errors"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/examples"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
 )
@@ -24,6 +26,14 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 		),
 		RunE: func(_ *cobra.Command, _ []string) error {
 			err := auth.LogoutUser()
+
+			var keyringErr *cliErr.KeyringCleanupError
+			if errors.As(err, &keyringErr) && keyringErr.RemovedFromFile {
+				params.Printer.Warn("%v\n", keyringErr)
+
+				err = nil
+			}
+
 			if err != nil {
 				return fmt.Errorf("log out failed: %w", err)
 			}

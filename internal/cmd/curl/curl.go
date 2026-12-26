@@ -96,23 +96,14 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				return err
 			}
 
-			bearerToken, err := getBearerToken(params.Printer, params.CliVersion)
+			apiClient, err := client.ConfigureClient(params.Printer, params.CliVersion)
 			if err != nil {
 				return err
 			}
 
-			req, err := buildRequest(model, bearerToken)
+			resp, err := doRequest(context.Background(), &http.Client{Timeout: 30 * time.Second}, apiClient, model)
 			if err != nil {
 				return err
-			}
-
-			client := http.Client{
-				Timeout: 30 * time.Second,
-			}
-
-			resp, err := client.Do(req)
-			if err != nil {
-				return fmt.Errorf("do request: %w", err)
 			}
 
 			defer func() {
@@ -143,7 +134,8 @@ func configureFlags(cmd *cobra.Command) {
 	requestMethodFlag.Register(cmd.Flags())
 
 	headerFlagUsage := `Custom headers to include in the request, can be specified multiple times. If the "Authorization" header is set, it will override the authentication provided by the CLI`
-	cmd.Flags().StringSliceP(headerFlag, "H", []string{}, headerFlagUsage)
+	// An array, not a slice: a slice splits the value at commas, which headers contain.
+	cmd.Flags().StringArrayP(headerFlag, "H", []string{}, headerFlagUsage)
 	cmd.Flags().Var(flags.ReadFromFileFlag(), dataFlag, `Content to include in the request body. Can be a string or a file path prefixed with "@"`)
 	cmd.Flags().Bool(includeResponseHeadersFlag, false, "If set, response headers are added to the output")
 	cmd.Flags().Bool(failOnHTTPErrorFlag, false, "If set, exits with error 22 if response code is 4XX or 5XX")
@@ -157,32 +149,86 @@ func parseInput(p *print.Printer, cmd *cobra.Command, inputArgs []string) (*inpu
 	model := inputModel{
 		URL:                    urlString,
 		RequestMethod:          strings.ToUpper(requestMethod),
-		Headers:                flags.FlagToStringSliceValue(p, cmd, headerFlag),
+		Headers:                flags.FlagToStringArrayValue(p, cmd, headerFlag),
 		Data:                   flags.FlagToStringPointer(p, cmd, dataFlag),
 		IncludeResponseHeaders: flags.FlagToBoolValue(p, cmd, includeResponseHeadersFlag),
 		FailOnHTTPError:        flags.FlagToBoolValue(p, cmd, failOnHTTPErrorFlag),
 		OutputFile:             flags.FlagToStringPointer(p, cmd, outputFileFlag),
 	}
 
-	p.DebugInputModel(model)
+	p.DebugInputModel(debugModel(&model))
 
 	return &model, nil
 }
 
-func getBearerToken(p *print.Printer, cliVersion string) (string, error) {
-	apiClient, err := client.ConfigureClient(p, cliVersion)
-	if err != nil {
-		return "", err
+// debugModel is the model without what the user sends: headers and data may
+// hold credentials the CLI does not know about.
+func debugModel(model *inputModel) *inputModel {
+	shown := *model
+
+	headers := make([]string, len(model.Headers))
+	for i, header := range model.Headers {
+		headers[i] = print.HiddenDebugValue
+
+		if name, _, found := strings.Cut(header, ":"); found {
+			headers[i] = name + ": " + print.HiddenDebugValue
+		}
 	}
 
-	accessToken, err := apiClient.AccessToken(context.Background())
-	if err != nil {
-		p.Debug(print.ErrorLevel, "get access token: %v", err)
-		return "", &errors.AuthError{}
+	shown.Headers = headers
+
+	if model.Data != nil {
+		shown.Data = utils.Ptr(print.HiddenDebugValue)
 	}
 
-	return accessToken, nil
+	return &shown
 }
+
+// tokenSource hands out access tokens; *sdk.Client implements it.
+type tokenSource interface {
+	AccessToken(ctx context.Context) (string, error)
+	RenewAccessToken(ctx context.Context, refused string) (string, error)
+}
+
+// doRequest sends the request, and once more with a new token when the current
+// one is refused, like the other commands.
+func doRequest(ctx context.Context, httpClient *http.Client, tokens tokenSource, model *inputModel) (*http.Response, error) {
+	bearerToken, err := tokens.AccessToken(ctx)
+	if err != nil {
+		return nil, errors.NewRequestFailedError(err)
+	}
+
+	resp, err := send(httpClient, model, bearerToken)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || resp.Request.Header.Get("Authorization") != bearer(bearerToken) {
+		return resp, err
+	}
+
+	renewed, err := tokens.RenewAccessToken(ctx, bearerToken)
+	if err != nil {
+		// The first answer says what is wrong.
+		return resp, nil //nolint:nilerr // see above
+	}
+
+	_ = resp.Body.Close()
+
+	return send(httpClient, model, renewed)
+}
+
+func send(httpClient *http.Client, model *inputModel, bearerToken string) (*http.Response, error) {
+	req, err := buildRequest(model, bearerToken)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+
+	return resp, nil
+}
+
+func bearer(token string) string { return "Bearer " + token }
 
 func buildRequest(model *inputModel, bearerToken string) (*http.Request, error) {
 	var body io.Reader = http.NoBody
@@ -195,15 +241,18 @@ func buildRequest(model *inputModel, bearerToken string) (*http.Request, error) 
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", bearerToken))
+	req.Header.Set("Authorization", bearer(bearerToken))
 
-	for _, header := range model.Headers {
-		headerSplit := strings.SplitN(header, ": ", 2)
-		if len(headerSplit) != 2 {
-			return nil, fmt.Errorf("badly formatted header %q", header)
+	for i, header := range model.Headers {
+		name, value, _ := strings.Cut(header, ":")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+
+		if name == "" || value == "" {
+			// Without the header: a mistyped one can hold a credential.
+			return nil, fmt.Errorf(`header %d is badly formatted: use --%s "Name: value"`, i+1, headerFlag)
 		}
 
-		req.Header.Set(headerSplit[0], headerSplit[1])
+		req.Header.Set(name, value)
 	}
 
 	return req, nil

@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/utils"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +19,7 @@ func TestUUIDFlag(t *testing.T) {
 	}{
 		{
 			description: "valid",
-			value:       uuid.NewString(),
+			value:       uuid.New().String(),
 			isValid:     true,
 		},
 		{
@@ -68,10 +68,10 @@ func TestUUIDFlag(t *testing.T) {
 }
 
 func TestUUIDSliceFlag(t *testing.T) {
-	testUUID1 := uuid.NewString()
-	testUUID2 := uuid.NewString()
-	testUUID3 := uuid.NewString()
-	testUUID4 := uuid.NewString()
+	testUUID1 := uuid.New().String()
+	testUUID2 := uuid.New().String()
+	testUUID3 := uuid.New().String()
+	testUUID4 := uuid.New().String()
 	tests := []struct {
 		description   string
 		value1        *string

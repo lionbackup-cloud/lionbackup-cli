@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/args"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
@@ -56,39 +55,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			model := parseInput(params.Printer, cmd)
 
-			if model.Async {
-				viper.Set(config.AsyncKey, config.AsyncDefault)
-			}
-
-			if model.OutputFormat {
-				viper.Set(config.OutputFormatKey, "")
-			}
-
-			if model.ProjectId {
-				viper.Set(config.ProjectIdKey, "")
-			}
-
-			if model.Verbosity {
-				viper.Set(config.VerbosityKey, globalflags.VerbosityDefault)
-			}
-
-			if model.AssumeYes {
-				viper.Set(config.AssumeYesKey, config.AssumeYesDefault)
-			}
-
-			if model.AllowedUrlDomain {
-				viper.Set(config.AllowedUrlDomainKey, config.AllowedUrlDomainDefault)
-			}
-
-			if model.APICustomEndpoint {
-				viper.Set(config.APICustomEndpointKey, "")
-			}
-
-			if model.TokenCustomEndpoint {
-				viper.Set(config.TokenCustomEndpointKey, "")
-			}
-
-			err := config.Write()
+			err := config.Update(nil, keysToUnset(model))
 			if err != nil {
 				return fmt.Errorf("write config to file: %w", err)
 			}
@@ -99,6 +66,30 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 	configureFlags(cmd)
 
 	return cmd
+}
+
+func keysToUnset(model *inputModel) []string {
+	var keys []string
+
+	for _, option := range []struct {
+		unset bool
+		key   string
+	}{
+		{model.Async, config.AsyncKey},
+		{model.OutputFormat, config.OutputFormatKey},
+		{model.ProjectId, config.ProjectIdKey},
+		{model.Verbosity, config.VerbosityKey},
+		{model.AssumeYes, config.AssumeYesKey},
+		{model.AllowedUrlDomain, config.AllowedUrlDomainKey},
+		{model.APICustomEndpoint, config.APICustomEndpointKey},
+		{model.TokenCustomEndpoint, config.TokenCustomEndpointKey},
+	} {
+		if option.unset {
+			keys = append(keys, option.key)
+		}
+	}
+
+	return keys
 }
 
 func configureFlags(cmd *cobra.Command) {

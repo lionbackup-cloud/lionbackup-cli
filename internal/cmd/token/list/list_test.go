@@ -2,8 +2,7 @@ package list
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -13,7 +12,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testProjectId = uuid.NewString()
+var testProjectId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -134,15 +133,15 @@ func TestZoneReady(t *testing.T) {
 
 func TestOutputResult(t *testing.T) {
 	tokens := []sdk.TokenMeta{
-		{ID: uuid.NewString(), Type: "write", OperatingSystem: "Windows", IsActive: true, UsageCount: 2},
+		{ID: uuid.New().String(), Type: "write", OperatingSystem: "Windows", IsActive: true, UsageCount: 2},
 		{
-			ID:                   uuid.NewString(),
+			ID:                   uuid.New().String(),
 			Type:                 "write",
 			OperatingSystem:      "Linux",
 			IsActive:             true,
 			UsageCountLimit:      utils.Ptr(int64(5)),
 			Expire:               utils.Ptr("2027-01-31"),
-			PartnerOrgID:         utils.Ptr(uuid.NewString()),
+			PartnerOrgID:         utils.Ptr(uuid.New().String()),
 			PartnerAccessEndedAt: utils.Ptr("2026-12-20 10:00:00"),
 			ZoneReady:            utils.Ptr(true),
 		},

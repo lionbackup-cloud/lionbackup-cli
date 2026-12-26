@@ -13,6 +13,9 @@ type Spinner struct {
 	startTime time.Time
 	delay     time.Duration
 	done      chan bool
+	// animated is false in a log file or a pipe: every frame would be a line
+	// (or a carriage return) there.
+	animated bool
 }
 
 // Run starts a spinner and stops it when f completes
@@ -50,26 +53,35 @@ func newSpinner(p *print.Printer) *Spinner {
 		startTime: time.Now(),
 		delay:     100 * time.Millisecond,
 		done:      make(chan bool),
+		animated:  p.IsStdErrTerminal(),
 	}
 }
 
 func (s *Spinner) start(message string) {
 	s.message = message
+
+	if !s.animated {
+		s.printer.Info("%s ...\n", message)
+		return
+	}
+
 	go s.animate()
 }
 
-func (s *Spinner) stop() {
+func (s *Spinner) stop() { s.finish("✓") }
+
+func (s *Spinner) stopWithError() { s.finish("✗") }
+
+func (s *Spinner) finish(mark string) {
+	if !s.animated {
+		s.printer.Info("%s %s\n", s.message, mark)
+		return
+	}
+
 	s.done <- true
 
 	close(s.done)
-	s.printer.Info("\r%s ✓ \n", s.message)
-}
-
-func (s *Spinner) stopWithError() {
-	s.done <- true
-
-	close(s.done)
-	s.printer.Info("\r%s ✗ \n", s.message)
+	s.printer.Info("\r%s %s \n", s.message, mark)
 }
 
 func (s *Spinner) animate() {

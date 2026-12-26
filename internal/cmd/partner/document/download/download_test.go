@@ -4,8 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testparams"
@@ -14,8 +13,8 @@ import (
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testCustomerId     = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testCustomerId     = uuid.New().String()
 )
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {

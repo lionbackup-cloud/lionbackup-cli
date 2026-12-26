@@ -2,16 +2,15 @@ package end
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/testutils"
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testCustomerOrgId  = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testCustomerOrgId  = uuid.New().String()
 )
 
 func TestParseInput(t *testing.T) {

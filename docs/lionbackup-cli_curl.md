@@ -31,7 +31,7 @@ lionbackup-cli curl URL [flags]
 ```
       --data string            Content to include in the request body. Can be a string or a file path prefixed with "@"
       --fail[=true|false]      If set, exits with error 22 if response code is 4XX or 5XX
-  -H, --header strings         Custom headers to include in the request, can be specified multiple times. If the "Authorization" header is set, it will override the authentication provided by the CLI
+  -H, --header stringArray     Custom headers to include in the request, can be specified multiple times. If the "Authorization" header is set, it will override the authentication provided by the CLI
   -h, --help[=true|false]      Help for "lionbackup-cli curl"
       --include[=true|false]   If set, response headers are added to the output
       --output string          Writes output to provided file instead of printing to console

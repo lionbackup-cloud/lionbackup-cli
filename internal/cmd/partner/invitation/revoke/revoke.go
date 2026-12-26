@@ -29,6 +29,12 @@ type inputModel struct {
 	InvitationId   string
 }
 
+// result is the JSON output: whether this call revoked the invitation.
+type result struct {
+	Id      string `json:"id"`
+	Revoked bool   `json:"revoked"`
+}
+
 func NewCmd(params *types.CmdParams) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   fmt.Sprintf("revoke %s", invitationIdArg),
@@ -67,9 +73,7 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				return errors.NewRequestFailedError(err)
 			}
 
-			outputResult(params.Printer, model.InvitationId, revoked)
-
-			return nil
+			return outputResult(params.Printer, model, revoked)
 		},
 	}
 	configureFlags(cmd)
@@ -100,11 +104,18 @@ func parseInput(p *print.Printer, cmd *cobra.Command, inputArgs []string) (*inpu
 
 // outputResult reports the outcome; an invitation that was no longer open is
 // no error, as the API treats revoking as idempotent.
-func outputResult(p *print.Printer, invitationId string, revoked bool) {
-	if revoked {
-		p.Info("Revoked the invitation with ID %q\n", invitationId)
-		return
+func outputResult(p *print.Printer, model *inputModel, revoked bool) error {
+	if model == nil || model.GlobalFlagModel == nil {
+		return fmt.Errorf("input model is empty")
 	}
 
-	p.Info("The invitation with ID %q was no longer open (redeemed, revoked or expired); nothing changed\n", invitationId)
+	return p.OutputResult(model.OutputFormat, result{Id: model.InvitationId, Revoked: revoked}, func() error {
+		if revoked {
+			p.Info("Revoked the invitation with ID %q\n", model.InvitationId)
+		} else {
+			p.Info("The invitation with ID %q was no longer open (redeemed, revoked or expired); nothing changed\n", model.InvitationId)
+		}
+
+		return nil
+	})
 }

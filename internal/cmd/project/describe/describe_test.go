@@ -2,8 +2,7 @@ package describe
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -14,8 +13,8 @@ import (
 )
 
 var (
-	testProjectId      = uuid.NewString()
-	testOtherProjectId = uuid.NewString()
+	testProjectId      = uuid.New().String()
+	testOtherProjectId = uuid.New().String()
 )
 
 func TestParseInput(t *testing.T) {
@@ -110,8 +109,8 @@ func TestOutputResult(t *testing.T) {
 				ID:                 testProjectId,
 				Name:               "Office",
 				Status:             "active",
-				OrganizationID:     uuid.NewString(),
-				AvailabilityZoneID: uuid.NewString(),
+				OrganizationID:     uuid.New().String(),
+				AvailabilityZoneID: uuid.New().String(),
 				AlertEmail:         utils.Ptr("it@example.com"),
 				BillingReference:   utils.Ptr("CC-4711"),
 				AnomalyDetection:   true,

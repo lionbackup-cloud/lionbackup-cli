@@ -2,6 +2,7 @@ package activateserviceaccount
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/services/lionbackup/client"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/types"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
 const (
@@ -61,12 +63,20 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				return err
 			}
 
-			apiClient := client.ConfigureClientWithKey(p, params.CliVersion, key)
+			apiClient, err := client.ConfigureClientWithKey(p, params.CliVersion, key)
+			if err != nil {
+				return err
+			}
 
 			accessToken, err := apiClient.AccessToken(ctx)
 			if err != nil {
 				p.Debug(print.ErrorLevel, "exchange API key: %v", err)
-				return &cliErr.ActivateServiceAccountError{}
+
+				if errors.Is(err, sdk.ErrKeyRefused) {
+					return &cliErr.ActivateServiceAccountError{}
+				}
+
+				return cliErr.NewRequestFailedError(err)
 			}
 
 			if model.OnlyPrintAccessToken {

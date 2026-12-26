@@ -2,8 +2,7 @@ package describe
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -14,8 +13,8 @@ import (
 )
 
 var (
-	testOrganizationId = uuid.NewString()
-	testInvitationId   = uuid.NewString()
+	testOrganizationId = uuid.New().String()
+	testInvitationId   = uuid.New().String()
 )
 
 func fixtureArgValues() []string {

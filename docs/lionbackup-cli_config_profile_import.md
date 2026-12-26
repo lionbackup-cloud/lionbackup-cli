@@ -5,6 +5,7 @@ Imports a CLI configuration profile
 ### Synopsis
 
 Imports a CLI configuration profile.
+Custom endpoints in it must belong to the default domain or to the allowed URL domain of the active profile, because they receive your credentials.
 
 ```
 lionbackup-cli config profile import [flags]

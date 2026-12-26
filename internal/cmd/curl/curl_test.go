@@ -3,9 +3,11 @@ package curl
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/config"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/utils"
+	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
 var testURL = "https://api.lionbackup.cloud/api/v1/foo?bar=baz"
@@ -216,17 +219,13 @@ func TestParseInput(t *testing.T) {
 			}),
 		},
 		{
-			description:      "repeated header flags with list value",
+			description:      "header with commas and quotes",
 			argValues:        fixtureArgValues(),
 			flagValues:       fixtureFlagValues(),
-			headerFlagValues: []string{"Test-header-2: Test value 2,Test-header-3: Test value 3"},
+			headerFlagValues: []string{`Accept: text/html, application/json;q="0.9"`},
 			isValid:          true,
 			expectedModel: fixtureInputModel(func(model *inputModel) {
-				model.Headers = append(
-					model.Headers,
-					"Test-header-2: Test value 2",
-					"Test-header-3: Test value 3",
-				)
+				model.Headers = append(model.Headers, `Accept: text/html, application/json;q="0.9"`)
 			}),
 		},
 	}
@@ -354,6 +353,23 @@ func TestBuildRequest(t *testing.T) {
 			description: "invalid header 3",
 			model: fixtureInputModel(func(model *inputModel) {
 				model.Headers = append(model.Headers, "foo:")
+			}),
+			isValid: false,
+		},
+		{
+			description: "header without a space after the colon",
+			model: fixtureInputModel(func(model *inputModel) {
+				model.Headers = append(model.Headers, "Test-header-2:a: b")
+			}),
+			expectedRequest: fixtureRequest(func(request *http.Request) {
+				request.Header.Set("Test-header-2", "a: b")
+			}),
+			isValid: true,
+		},
+		{
+			description: "header without a name",
+			model: fixtureInputModel(func(model *inputModel) {
+				model.Headers = append(model.Headers, ": value")
 			}),
 			isValid: false,
 		},
@@ -496,6 +512,78 @@ func TestOutputResponse(t *testing.T) {
 						t.Errorf("remove output file error = %v", err)
 					}
 				}
+			}
+		})
+	}
+}
+
+type fakeTokens struct {
+	accessErr, renewErr error
+	renewals            int
+}
+
+func (f *fakeTokens) AccessToken(context.Context) (string, error) { return "old", f.accessErr }
+
+func (f *fakeTokens) RenewAccessToken(context.Context, string) (string, error) {
+	f.renewals++
+	return "new", f.renewErr
+}
+
+func TestDoRequest(t *testing.T) {
+	errOffline := errors.New("dial tcp: no route to host")
+
+	tests := []struct {
+		description  string
+		tokens       *fakeTokens
+		headers      []string
+		accepted     string
+		wantStatus   int
+		wantRequests int
+		wantRenewals int
+		wantErr      error
+	}{
+		{description: "token accepted", tokens: &fakeTokens{}, accepted: "Bearer old", wantStatus: 200, wantRequests: 1},
+		{description: "cached token refused, key valid", tokens: &fakeTokens{}, accepted: "Bearer new", wantStatus: 200, wantRequests: 2, wantRenewals: 1},
+		{description: "both refused", tokens: &fakeTokens{}, accepted: "Bearer other", wantStatus: 401, wantRequests: 2, wantRenewals: 1},
+		{description: "no key to renew with", tokens: &fakeTokens{renewErr: sdk.ErrNoCredentials}, accepted: "Bearer other", wantStatus: 401, wantRequests: 1, wantRenewals: 1},
+		{description: "own Authorization header", tokens: &fakeTokens{}, headers: []string{"Authorization: Bearer own"}, accepted: "Bearer other", wantStatus: 401, wantRequests: 1},
+		{description: "network failure is not a missing login", tokens: &fakeTokens{accessErr: errOffline}, wantErr: errOffline},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			requests := 0
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+
+				body, _ := io.ReadAll(r.Body)
+				if string(body) != "data" {
+					t.Errorf("request %d has the body %q", requests, body)
+				}
+
+				if r.Header.Get("Authorization") != tt.accepted {
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+			}))
+			defer srv.Close()
+
+			model := &inputModel{URL: srv.URL, RequestMethod: http.MethodPost, Headers: tt.headers, Data: utils.Ptr("data")}
+
+			resp, err := doRequest(context.Background(), srv.Client(), tt.tokens, model)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got error %v, want %v", err, tt.wantErr)
+			}
+
+			if err != nil {
+				return
+			}
+
+			defer func() { _ = resp.Body.Close() }()
+
+			if resp.StatusCode != tt.wantStatus || requests != tt.wantRequests || tt.tokens.renewals != tt.wantRenewals {
+				t.Errorf("status %d, %d requests, %d renewals; want %d, %d, %d",
+					resp.StatusCode, requests, tt.tokens.renewals, tt.wantStatus, tt.wantRequests, tt.wantRenewals)
 			}
 		})
 	}

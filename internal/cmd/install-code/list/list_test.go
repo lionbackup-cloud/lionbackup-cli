@@ -2,8 +2,7 @@ package list
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -13,7 +12,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testProjectId = uuid.NewString()
+var testProjectId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -88,8 +87,8 @@ func TestParseInput(t *testing.T) {
 
 func TestOutputResult(t *testing.T) {
 	codes := []sdk.InstallCodeInfo{
-		{ID: uuid.NewString(), CodeHint: "ABCD", OperatingSystem: "Windows", State: "open", CreatedAt: "2026-12-22 10:00:00", ExpiresAt: "2026-12-23 10:00:00"},
-		{ID: uuid.NewString(), CodeHint: "WXYZ", OperatingSystem: "Linux", State: "redeemed", RedeemedAt: utils.Ptr("2026-12-22 11:00:00")},
+		{ID: uuid.New().String(), CodeHint: "ABCD", OperatingSystem: "Windows", State: "open", CreatedAt: "2026-12-22 10:00:00", ExpiresAt: "2026-12-23 10:00:00"},
+		{ID: uuid.New().String(), CodeHint: "WXYZ", OperatingSystem: "Linux", State: "redeemed", RedeemedAt: utils.Ptr("2026-12-22 11:00:00")},
 	}
 
 	tests := []struct {

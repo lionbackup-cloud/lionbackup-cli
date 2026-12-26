@@ -192,7 +192,7 @@ func writeResult(p *print.Printer, model *inputModel, doc *sdk.Download) error {
 
 	path := partnerutils.OutputPath(model.Output, doc.Filename, fmt.Sprintf("lionbackup-%s.pdf", model.Kind))
 
-	err := partnerutils.WriteDownload(path, doc.Body, model.Force)
+	err := partnerutils.WriteDownload(path, doc.Body, model.Force, partnerutils.PublicFileMode)
 	if err != nil {
 		return err
 	}

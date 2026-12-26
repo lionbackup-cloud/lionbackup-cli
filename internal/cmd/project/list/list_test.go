@@ -2,8 +2,7 @@ package list
 
 import (
 	"testing"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -13,7 +12,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testOrganizationId = uuid.NewString()
+var testOrganizationId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -122,13 +121,13 @@ func TestOutputResult(t *testing.T) {
 		{
 			description: "projects",
 			projects: []sdk.Project{
-				{ID: uuid.NewString(), Name: "Office", Status: "active", AvailabilityZoneID: uuid.NewString(), ImmutableStorage: true, CreatedAt: "2026-12-01 10:00:00"},
+				{ID: uuid.New().String(), Name: "Office", Status: "active", AvailabilityZoneID: uuid.New().String(), ImmutableStorage: true, CreatedAt: "2026-12-01 10:00:00"},
 			},
 		},
 		{
 			description:  "json",
 			outputFormat: print.JSONOutputFormat,
-			projects:     []sdk.Project{{ID: uuid.NewString()}},
+			projects:     []sdk.Project{{ID: uuid.New().String()}},
 		},
 	}
 

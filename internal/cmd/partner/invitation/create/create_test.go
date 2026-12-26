@@ -3,9 +3,9 @@ package create
 import (
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/google/uuid"
 
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/globalflags"
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/internal/pkg/print"
@@ -15,7 +15,7 @@ import (
 	"git.lionbackup.cloud/lionbackup/lionbackup-cli/sdk"
 )
 
-var testOrganizationId = uuid.NewString()
+var testOrganizationId = uuid.New().String()
 
 func fixtureFlagValues(mods ...func(flagValues map[string]string)) map[string]string {
 	flagValues := map[string]string{
@@ -190,7 +190,7 @@ func TestOutputResult(t *testing.T) {
 		{
 			description: "base",
 			resp: &sdk.PartnerInvitation{
-				ID: uuid.NewString(), RecipientEmail: utils.Ptr("owner@example.com"), ExpiresAt: utils.Ptr("2027-01-05 10:00:00"),
+				ID: uuid.New().String(), RecipientEmail: utils.Ptr("owner@example.com"), ExpiresAt: utils.Ptr("2027-01-05 10:00:00"),
 				Code: "ABCD-EFGH-IJKL-MNOP", Link: "https://portal.example.com/partner/accept",
 			},
 		},

@@ -4,7 +4,10 @@ import (
 	"context"
 	stdErrors "errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -100,32 +103,9 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 				return err
 			}
 
-			// Call API
-			resp, err := apiClient.CreateToken(ctx, model.ProjectId, buildPayload(model))
+			resp, err := createToken(ctx, params.Printer, apiClient, model)
 			if err != nil {
-				return errors.NewRequestFailedError(err)
-			}
-
-			if resp == nil {
-				return fmt.Errorf("the API answered without the token")
-			}
-
-			// Wait for the zone. The token exists already, so a failed wait is a
-			// warning: the secret must be shown in any case.
-			if !model.Async && resp.ZoneReady != nil && !*resp.ZoneReady {
-				err = spinner.Run(params.Printer, "Waiting for the storage zone to confirm the token", func() error {
-					_, err := apiClient.WaitZoneReady(ctx, model.ProjectId, resp.ID, model.ZoneReadyTimeout)
-					return err
-				})
-
-				switch {
-				case err == nil:
-					resp.ZoneReady = utils.Ptr(true)
-				case stdErrors.Is(err, sdk.ErrZoneSyncTimeout):
-					params.Printer.Warn("The storage zone has not confirmed the token within %s. It may need a moment before a backup with it works; check ZONE READY with \"lionbackup-cli token list\".\n", model.ZoneReadyTimeout)
-				default:
-					params.Printer.Warn("Could not check whether the storage zone has confirmed the token: %v\n", err)
-				}
+				return err
 			}
 
 			return outputResult(params.Printer, model, projectLabel, resp)
@@ -134,6 +114,65 @@ func NewCmd(params *types.CmdParams) *cobra.Command {
 	configureFlags(cmd)
 
 	return cmd
+}
+
+// tokenCreator is the part of the API client this command uses; *sdk.Client
+// implements it.
+type tokenCreator interface {
+	CreateToken(ctx context.Context, projectID string, in map[string]any) (*sdk.CreatedToken, error)
+	WaitZoneReady(ctx context.Context, projectID, tokenID string, timeout time.Duration) (time.Duration, error)
+}
+
+// createToken creates the token and waits for its zone. Once the request is sent
+// the token may exist, and its secret comes only in this one answer. So the first
+// interrupt (Ctrl-C) ends every pause, but neither that request nor the program; a
+// second one ends that too.
+func createToken(ctx context.Context, p *print.Printer, apiClient tokenCreator, model *inputModel) (*sdk.CreatedToken, error) {
+	interruptible, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cancelNotice := context.AfterFunc(interruptible, func() {
+		stop()
+		p.Noticeln("\nInterrupted. If the token is being created already, its secret is still shown; press Ctrl-C again to stop at once.")
+	})
+	defer cancelNotice()
+
+	resp, err := apiClient.CreateToken(sdk.FinishRequest(interruptible), model.ProjectId, buildPayload(model))
+	if err != nil {
+		if interruptible.Err() != nil && stdErrors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("interrupted, no token was created")
+		}
+
+		return nil, errors.NewRequestFailedError(err)
+	}
+
+	if resp == nil {
+		return nil, fmt.Errorf("the API answered without the token")
+	}
+
+	if model.Async || resp.ZoneReady == nil || *resp.ZoneReady {
+		return resp, nil
+	}
+
+	// The token exists already, so a failed wait is a warning: the secret must be
+	// shown in any case.
+	err = spinner.Run(p, "Waiting for the storage zone to confirm the token", func() error {
+		_, err := apiClient.WaitZoneReady(interruptible, model.ProjectId, resp.ID, model.ZoneReadyTimeout)
+		return err
+	})
+
+	switch {
+	case err == nil:
+		resp.ZoneReady = utils.Ptr(true)
+	case stdErrors.Is(err, sdk.ErrZoneSyncTimeout):
+		p.Warn("The storage zone has not confirmed the token within %s. It may need a moment before a backup with it works; check ZONE READY with \"lionbackup-cli token list\".\n", model.ZoneReadyTimeout)
+	case interruptible.Err() != nil:
+		p.Warn("Stopped waiting for the storage zone. Check ZONE READY with \"lionbackup-cli token list\" before a backup with the token.\n")
+	default:
+		p.Warn("Could not check whether the storage zone has confirmed the token: %v\n", err)
+	}
+
+	return resp, nil
 }
 
 func configureFlags(cmd *cobra.Command) {
