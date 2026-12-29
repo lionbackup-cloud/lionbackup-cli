@@ -11,8 +11,7 @@ CLI richtet nur ein, wohin und womit.
 
 Aufbau, Befehlsmuster und Gerüst stammen aus der
 [STACKIT CLI](https://github.com/stackitcloud/stackit-cli) (Apache-2.0), siehe
-[NOTICE.txt](NOTICE.txt). Das Konzept mit allen Abweichungen steht in
-[`concepts/lionbackup-cli.md`](../concepts/lionbackup-cli.md).
+[NOTICE.txt](NOTICE.txt).
 
 ```text
 lionbackup-cli <Gruppe> [<Untergruppe>] <Verb> [Argumente] [Flags]
@@ -153,6 +152,16 @@ schaltet die Prüfung ab. Vor dem Durchsetzen der API-Freigabeliste zeigt
 `auth whoami` unter CLIENT IP die eigene Adresse: Fehlt sie in der Liste, sperrt
 sich die CLI sofort selbst aus.
 
+## Fehler melden
+
+Fehler und Wünsche nehmen wir in den
+[Issues auf GitHub](https://github.com/lionbackup-cloud/lionbackup-cli/issues)
+entgegen, Sicherheitslücken nur vertraulich, siehe [SECURITY.md](SECURITY.md).
+
+Das GitHub-Repository ist ein Spiegel ohne Pull Requests. Maßgeblich ist
+[git.lionbackup.cloud](https://git.lionbackup.cloud/lionbackup/lionbackup-cli),
+dort liegen auch die Releases.
+
 ## Entwicklung
 
 ```bash
@@ -164,10 +173,9 @@ make check-docs     # bricht ab, wenn docs/ nicht zum Code passt
 
 Das Muster je Befehl stammt aus der STACKIT CLI: `NewCmd`, `parseInput`,
 `buildPayload`, `outputResult`, dazu Tabellentests mit `fixtureFlagValues` und
-`fixtureInputModel`. Der API-Client liegt in [`sdk/`](sdk/);
-[`tools/ci-checks/cli-sdk-contract-check.py`](../tools/ci-checks/cli-sdk-contract-check.py)
-prüft in der CI, dass jede Operation aus
-`apps/bz/portal/openapi.yaml` eine SDK-Methode hat oder bewusst ausgenommen ist.
+`fixtureInputModel`. Der API-Client liegt in [`sdk/`](sdk/); unsere interne CI
+prüft, dass jede Operation der öffentlichen API eine SDK-Methode hat oder bewusst
+ausgenommen ist.
 
 Eine Änderung an `cli/` ist ein Release: `VERSION` erhöhen und einen Eintrag in
 [CHANGELOG.md](CHANGELOG.md) schreiben, sonst schlägt `cli_version_bump_check`
